@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent for desk-camera-mcp on the Mac Studio.
+
+  Copy to ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist, run
+  `plutil -lint` on it, then bootstrap:
+
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist
+
+  ProgramArguments[0] MUST be the absolute venv python: launchd does not run a
+  login shell, and `#!/usr/bin/env python3` would resolve against launchd's
+  minimal PATH (the launchd PATH trap). PATH below includes /opt/homebrew/bin
+  so the imagesnap subprocess resolves there too.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nick.desk-camera-mcp</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/nick/.local/share/desk-camera/venv/bin/python</string>
+    <string>-m</string>
+    <string>desk_camera_mcp</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/nick/.local/share/desk-camera</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>DESK_CAMERA_DEVICE</key>
+    <string>UVC Camera</string>
+    <key>DESK_CAMERA_MAX_FRAMES</key>
+    <string>2000</string>
+    <key>DESK_CAMERA_HOST</key>
+    <string>100.77.144.14</string>
+    <key>DESK_CAMERA_PORT</key>
+    <string>8012</string>
+    <key>DESK_CAMERA_DATA_DIR</key>
+    <string>/Users/nick/.local/share/desk-camera</string>
+    <key>DESK_CAMERA_IMAGESNAP</key>
+    <string>/opt/homebrew/bin/imagesnap</string>
+    <key>DESK_CAMERA_CAPTURE_TIMEOUT</key>
+    <string>90</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>StandardOutPath</key>
+  <string>/Users/nick/.local/share/desk-camera/stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/nick/.local/share/desk-camera/stderr.log</string>
+</dict>
+</plist>

@@ -1,0 +1,150 @@
+"""MCP tool surface and the HTTP endpoints (gallery, /stats, /healthz)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from desk_camera_mcp.config import Config
+from desk_camera_mcp.server import build_mcp, create_http_app
+from desk_camera_mcp.service import DeskCameraService
+
+EXPECTED_TOOLS = {
+    "capture_image",
+    "latest_image",
+    "list_images",
+    "get_image",
+    "find_images",
+    "delete_image",
+}
+
+
+@pytest.fixture
+def app_service(config: Config, fake_imagesnap, tmp_path: Path):
+    cfg = Config(
+        data_dir=config.data_dir,
+        imagesnap=str(fake_imagesnap.path),
+        capture_timeout=5.0,
+        host="127.0.0.1",
+        port=0,
+    )
+    return DeskCameraService(cfg)
+
+
+def test_tool_list_is_exactly_the_six(app_service):
+    mcp = build_mcp(app_service)
+    tools = asyncio.run(mcp.list_tools())
+    assert {t.name for t in tools} == EXPECTED_TOOLS
+    assert "describe_image" not in {t.name for t in tools}
+
+
+def test_capture_image_returns_image_block(app_service):
+    mcp = build_mcp(app_service)
+    result = asyncio.run(mcp.call_tool("capture_image", {"label": "solder"}))
+    content = getattr(result, "content", result)
+    types = [getattr(c, "type", None) for c in content]
+    assert "image" in types
+    image = next(c for c in content if c.type == "image")
+    assert image.mimeType == "image/jpeg"
+    assert image.data  # base64 payload
+    text = next(c for c in content if c.type == "text")
+    meta = json.loads(text.text)
+    assert meta["label"] == "solder"
+    assert meta["width"] == 64
+
+
+def test_latest_and_get_image(app_service):
+    mcp = build_mcp(app_service)
+    empty = asyncio.run(mcp.call_tool("latest_image", {}))
+    content = getattr(empty, "content", empty)
+    assert "no frames" in content[0].text
+
+    asyncio.run(mcp.call_tool("capture_image", {"label": "one"}))
+    latest = asyncio.run(mcp.call_tool("latest_image", {}))
+    content = getattr(latest, "content", latest)
+    assert any(c.type == "image" for c in content)
+    frame = app_service.latest_image()
+
+    got = asyncio.run(mcp.call_tool("get_image", {"id": frame["id"]}))
+    content = getattr(got, "content", got)
+    assert any(c.type == "image" for c in content)
+
+    missing = asyncio.run(mcp.call_tool("get_image", {"id": "nope"}))
+    content = getattr(missing, "content", missing)
+    assert "no frame" in content[0].text
+
+
+def test_list_find_delete_tools(app_service):
+    mcp = build_mcp(app_service)
+    first = app_service.capture_image(label="solder", note="joint A")
+    app_service.capture_image(label="board", note="rev2")
+
+    listed = asyncio.run(mcp.call_tool("list_images", {"limit": 1}))
+    content = getattr(listed, "content", listed)
+    rows = json.loads(content[0].text)
+    assert len(rows) == 1
+
+    found = asyncio.run(mcp.call_tool("find_images", {"query": "joint"}))
+    content = getattr(found, "content", found)
+    rows = json.loads(content[0].text)
+    assert [r["id"] for r in rows] == [first["id"]]
+
+    deleted = asyncio.run(mcp.call_tool("delete_image", {"id": first["id"]}))
+    content = getattr(deleted, "content", deleted)
+    assert "deleted" in content[0].text
+    assert app_service.get_image(first["id"]) is None
+
+
+def test_http_healthz_and_stats(app_service):
+    app = create_http_app(app_service)
+    app_service.capture_image(label="x")
+    with TestClient(app) as client:
+        r = client.get("/healthz")
+        assert r.status_code == 200
+        assert r.json() == {"status": "ok"}
+
+        r = client.get("/stats")
+        assert r.status_code == 200
+        stats = r.json()
+        assert stats["frame_count"] == 1
+        assert stats["retention_cap"] == 2000
+        assert stats["uptime_seconds"] >= 0
+        assert "total_bytes" in stats
+        assert "oldest_captured_at" in stats
+        assert "newest_captured_at" in stats
+
+
+def test_gallery_page_and_delete(app_service):
+    frame = app_service.capture_image(label="solder <b>", note="note")
+    app = create_http_app(app_service)
+    with TestClient(app) as client:
+        r = client.get("/")
+        assert r.status_code == 200
+        assert frame["id"] in r.text
+        # label is escaped
+        assert "solder &lt;b&gt;" in r.text
+
+        img = client.get(f"/frames/{frame['id']}.jpg")
+        assert img.status_code == 200
+        assert img.headers["content-type"] == "image/jpeg"
+        assert img.content.startswith(b"\xff\xd8\xff")
+
+        r = client.post(f"/api/frames/{frame['id']}/delete")
+        assert r.status_code == 200
+        assert r.json() == {"deleted": True}
+        assert app_service.get_image(frame["id"]) is None
+        assert not Path(frame["path"]).exists()
+
+        assert client.post(f"/api/frames/{frame['id']}/delete").status_code == 404
+        assert client.get(f"/frames/{frame['id']}.jpg").status_code == 404
+
+
+def test_mcp_endpoint_available_over_http(app_service):
+    """The /mcp streamable-http endpoint is mounted on the same app."""
+    app = create_http_app(app_service)
+    paths = [getattr(r, "path", "") for r in app.routes]
+    assert "/mcp" in paths

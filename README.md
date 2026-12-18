@@ -1,102 +1,155 @@
 # desk-camera-mcp
 
-A desk-camera-mcp project generated with genproj
+A **Mac Studio MCP server** for a webcam clamped to the desk and pointed down at
+the work surface. Agents call it to capture an image now and to find or cite
+past images.
+
+- **Runs on**: the Mac Studio (tailnet `100.77.144.14`) as a native LaunchAgent
+  (`com.nick.desk-camera-mcp`) — **not** in a container (macOS has no
+  `/dev/video0`; camera access is a per-process TCC grant).
+- **Transport**: FastMCP **streamable-http** on `http://100.77.144.14:8012/mcp`,
+  bound to the tailnet IP only. No bearer token: tailnet membership is the
+  control.
+- **Registered in MCPHub** (on ryzen, `ryzen:8781`) as **`desk-camera`** in the
+  **`dev`** group.
+- **Capture**: shells out to `imagesnap` (`/opt/homebrew/bin/imagesnap`),
+  `-d "UVC Camera" -w 1`, 90 s timeout, one in-process capture lock.
+- **Store**: SQLite + JPEG files under `~/.local/share/desk-camera/`, newest
+  2000 frames kept (count-only retention).
+
+## MCP tools
+
+| Tool | Arguments | Returns |
+|------|-----------|---------|
+| `capture_image` | `label?`, `note?` | image content block + metadata text (id, path, dimensions, bytes) |
+| `latest_image` | — | newest frame as image + metadata |
+| `list_images` | `limit?`, `since?`, `until?` | metadata only, newest first |
+| `get_image` | `id` | image + metadata |
+| `find_images` | `label?`, `query?`, `since?`, `until?`, `limit?` | metadata only, newest first |
+| `delete_image` | `id` | deletes row + JPEG (the only destructive tool) |
+
+- Timestamps are UTC ISO-8601.
+- `since` / `until` accept `2026-12-17`, an ISO datetime, or a relative
+  expression like `-2h` (`s`/`m`/`h`/`d`/`w`).
+- `query` searches label + note (case-insensitive `LIKE`).
+- `label` / `note` are free strings (length-limited: 200 / 4000 chars).
+- There is deliberately no `describe_image`.
+
+## HTTP surface (same listener)
+
+| Route | Purpose |
+|-------|---------|
+| `GET /healthz` | `{"status":"ok"}` |
+| `GET /stats` | frame count, total bytes, oldest/newest `captured_at`, retention cap, uptime — drives a Homepage `customapi` widget |
+| `GET /` | viewer gallery (newest first, thumbnails, label/note, delete button) |
+| `GET /frames/<id>.jpg` | the JPEG |
+| `POST /api/frames/<id>/delete` | delete row + file |
+| `/mcp` | MCP streamable-http endpoint |
+
+## Configuration
+
+| Variable | Default | Notes |
+|----------|---------|-------|
+| `DESK_CAMERA_DEVICE` | `UVC Camera` | camera name passed to `imagesnap -d` |
+| `DESK_CAMERA_MAX_FRAMES` | `2000` | retention count |
+| `DESK_CAMERA_MAX_AGE_DAYS` | unset (off) | optional age prune |
+| `DESK_CAMERA_HOST` | `100.77.144.14` | bind address (tailnet IP only) |
+| `DESK_CAMERA_PORT` | `8012` | |
+| `DESK_CAMERA_DATA_DIR` | `~/.local/share/desk-camera` | sqlite + frames |
+| `DESK_CAMERA_IMAGESNAP` | `/opt/homebrew/bin/imagesnap` | absolute path |
+| `DESK_CAMERA_CAPTURE_TIMEOUT` | `90` | seconds (a cold-wake capture takes 36–45 s) |
+
+### Two directories, on purpose
+
+- `DESK_CAMERA_DATA_DIR` = `~/.local/share/desk-camera` — the server's data
+  (sqlite DB, `frames/`, `stdout.log`, `stderr.log`, and the Phase 2 `venv/`).
+- `DEPLOY_DIR` = `~/.local/share/desk-camera-mcp` — the `fetch-launch.sh`
+  install tree (`releases/<version>/`, `current` symlink) for the Phase 4
+  auto-update payload. Secrets/config for that launcher live in
+  `~/.config/desk-camera-mcp/env` (`ENV_FILE`), which can point
+  `DESK_CAMERA_DATA_DIR` as needed.
+
+The two are intentionally separate: the data directory is the camera's own
+store, the deploy dir is the launcher's.
+
+## Running locally
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+ruff check src tests
+pytest -q
+```
+
+`python -m desk_camera_mcp` starts the server; `--version` / `--help` answer
+and exit. On a host without a camera (the Linux CI container), tests fake the
+capture layer and the real-image snap test skips when `imagesnap` is absent.
+
+## Deploying
+
+See [`deploy/README.md`](deploy/README.md) for the LaunchAgent plist and the
+MCPHub steps. The plist lives at `deploy/com.nick.desk-camera-mcp.plist`.
+
+## Release payload
+
+The Buildkite pipeline builds a wheel, then `scripts/build-payload.sh` assembles
+the payload root the smoke gate runs and the release tarball packs:
+
+```
+payload/
+  bin/desk-camera-mcp   shim: picks a python3 that can load app/, execs python -m desk_camera_mcp
+  app/                  wheel + dependencies installed for aarch64-apple-darwin
+```
+
+The app is a directory rather than a `zipapp` because the MCP SDK depends on
+`pydantic-core`, a compiled extension, and Python cannot import a `.so` from a
+zip archive. The shim probes installed `python3` interpreters so the payload
+works with the Homebrew 3.13 or 3.14 on the Mac.
 
 ## Capabilities
 
-This project includes the following capabilities:
+This project was generated with genproj and includes:
 
-- **Doppler Secrets Management**: Integrates Doppler for secure secrets management. Enables the various MCP servers that rely on privileged tokens to access their services (e.g. Buildkite, GitHub, SonarQube).
-- **AI Coding Agents**: Sets up the AI coding agents in the devcontainer: goose (config, MCP servers and spec-first recipes) plus the Antigravity CLI.
-- **Container Agent**: Every generated devcontainer brings up and registers its own a2a-goose agent (`<repo>-dev`), reached over the tailnet by the LiteLLM proxy; reuses the a2a-goose GitHub release channel, so the container has the same self-update path as a host.
-- **Secret Scanning (gitleaks)**: Required on every project: gitleaks scans staged changes in a pre-commit hook and the full history in CI. Free, offline, no account and no quota.
-- **Docker**: Adds Docker support for containerised builds and tooling.
-- **Python DevContainer**: Sets up a VS Code DevContainer with Python environment.
-- **Buildkite Integration**: Runs CI on a self-hosted Buildkite agent instead of a metered cloud fleet. The pipeline and its GitHub webhook are created during generation, so there is no manual "set up project" step. It can coexist with an existing CI provider, so a repository can migrate without a flag day.
-- **GitHub Releases**: Publishes a GitHub Release with attached artifacts when a version is cut. The release step lives in the Buildkite pipeline, so it runs only after build and test passed on that commit: the version is bumped from the last tag, the tag is created by CI, the artifacts named by the project's own scripts/release-artifacts.sh are attached, and the release is published with generated notes. No version bookkeeping, and no PAT for a human to paste in.
-- **Fetch and Launch**: Seeds scripts/fetch-launch.sh: a launcher that fetches the newest release for the host, verifies its sha256 against the release manifest, unpacks it and execs it. Fail-open by design - a host never fails to boot because GitHub was unreachable. It consumes the per-target artifacts github-release publishes, so the two are selected together.
-- **Ruff (Python code quality)**: Adds fast, zero-configuration Python linting with Ruff (rules live in pyproject.toml [tool.ruff]). Lint locally with `ruff check`. Requires a Python devcontainer. The generated CI pipeline also runs `ruff check`.
-- **Dependabot**: Configures Dependabot for automated dependency updates.
-
-## Setup
-
-1. Clone the repository
-2. Create a virtualenv and install the package with dev extras:
-
-   ```bash
-   python3 -m venv .venv
-   . .venv/bin/activate
-   pip install -e ".[dev]"
-   ```
-
-3. Run the checks:
-
-   ```bash
-   ruff check src tests
-   pytest -v
-   ```
+- **Doppler Secrets Management** — shared `common` project, config `dev`
+- **AI Coding Agents** — goose + Antigravity CLI in the devcontainer
+- **Container Agent** — a2a-goose agent `desk-camera-mcp-dev`
+- **Secret Scanning (gitleaks)** — pre-commit hook and full-history CI scan
+- **Python DevContainer**
+- **Buildkite Integration** — self-hosted CI
+- **GitHub Releases** — release tarball on tag cut from `main`
+- **Fetch and Launch** — `scripts/fetch-launch.sh` auto-update launcher
+- **Ruff (Python code quality)**
+- **Dependabot**
 
 ## Secret scanning
 
-Every commit is scanned for credentials by `gitleaks`, and CI scans the
-**full history**. The local hook is convenience; CI is the gate you cannot skip
-with `git commit --no-verify`.
+Every commit is scanned for credentials by `gitleaks`, and CI scans the full
+history. The local hook is convenience; CI is the gate you cannot skip with
+`git commit --no-verify`.
 
 ```bash
 scripts/setup-git-hooks.sh   # installs gitleaks and sets core.hooksPath
 ```
 
-If a commit is blocked, **rotate the credential first** — a finding means it may
-already be exposed. Then remove it from the staged changes and commit again.
-
-Only for a verified false positive, add its fingerprint to `.gitleaksignore`,
-which is a committed and reviewable diff. Never bypass the hook with
-`--no-verify`: it leaves no record and the next commit is unscanned too.
-
-This is detection, not storage (Doppler holds secrets) and not rotation (that is
-a human step). Allowlist edits in `.gitleaks.toml` are reviewable changes on
-purpose.
+If a commit is blocked, **rotate the credential first**. Only for a verified
+false positive, add its fingerprint to `.gitleaksignore`.
 
 ## Doppler
 
 This project uses Doppler for secrets from the shared `common` project
-(config `dev`) — no per-repo Doppler project is created. First use (links
-the shared project and `dev` config):
+(config `dev`) — no per-repo Doppler project.
 
 ```bash
 doppler setup --project common --config dev
 ```
 
-If your repo needs app-specific secrets that shouldn't live in the shared
-`common` project, regenerate it with the doppler capability set to
-`projectStrategy: "new"` to get a dedicated project.
-
-The Doppler CLI is installed in the devcontainer — it must be on PATH for the
-VS Code extension and `doppler run` to work. Auth is persisted via the host
-`~/.doppler` bind-mount.
-
-### Env-var precedence (read this if `doppler run` hits the wrong project)
-
-Doppler resolves its target as **environment variables > `doppler.yaml` >
-`~/.doppler` scoped config**. If your shell — or the session that launched
-the devcontainer (e.g. an agent runtime) — exports `DOPPLER_PROJECT` /
-`DOPPLER_CONFIG` / `DOPPLER_ENVIRONMENT`, those silently override this
-repo's `doppler.yaml` and every `doppler` command targets the wrong
-project. The devcontainer's post-create setup pins this repo's context
-(`common`/`dev`) in `~/.bashrc` and `~/.zshrc` and warns at
-setup if resolution still mismatches. To force the correct context manually:
-
-```bash
-unset DOPPLER_PROJECT DOPPLER_CONFIG DOPPLER_ENVIRONMENT
-doppler setup --no-interactive --project common --config dev
-```
+If your shell exports `DOPPLER_PROJECT` / `DOPPLER_CONFIG` /
+`DOPPLER_ENVIRONMENT`, unset them so `doppler.yaml` is honoured.
 
 ## The container's agent
 
 This devcontainer brings up its own `a2a-goose` agent, registered in the hub as
-`desk-camera-mcp-dev` - one agent per repo, so a restart reclaims the same entry
-instead of adding a second one. Turns are billed through the LiteLLM proxy
-configured in Doppler (`LITELLM_BASE_URL`).
+`desk-camera-mcp-dev`.
 
 ```bash
 scripts/agent-dev.sh start    # write secrets + config, fetch the launcher, run it
@@ -104,11 +157,8 @@ scripts/agent-dev.sh status   # running or not, the card URL, the log tail
 scripts/agent-dev.sh stop     # SIGTERM, wait for a clean deregister, confirm gone
 ```
 
-`start` runs from the devcontainer's post-start hook, so the agent is normally
-already up when you arrive. It fails open: with no network on a first start it
-prints why it did not start and leaves the project usable. Secrets come from
-Doppler into `~/.config/a2a-goose/env` (mode 0600) and never into the image or
-`containerEnv`.
+Secrets come from Doppler into `~/.config/a2a-goose/env` (mode 0600) and never
+into the image or `containerEnv`.
 
 ## Generated by genproj
 
