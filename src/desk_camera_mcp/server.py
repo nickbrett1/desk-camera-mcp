@@ -184,9 +184,14 @@ def _gallery_html(service: DeskCameraService) -> str:
   .live-stage {{ background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }}
   .live-stage img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }}
-  .day {{ margin-bottom: 20px; }}
-  .day-head {{ display: flex; align-items: center; gap: 8px; margin: 18px 0 8px; }}
-  .day-head .section-title {{ margin: 0; }}
+  .day {{ margin-bottom: 14px; }}
+  .day > summary {{ list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; padding: 4px 0; user-select: none; }}
+  .day > summary::-webkit-details-marker {{ display: none; }}
+  .day > summary::before {{ content: ''; width: 0; height: 0; border-left: 5px solid var(--ink-muted); border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform 0.12s ease; }}
+  .day[open] > summary::before {{ transform: rotate(90deg); }}
+  .day > summary:hover .section-title {{ color: var(--ink); }}
+  .day > summary .section-title {{ margin: 0; }}
+  .day > summary .pill {{ margin-left: auto; }}
   #frames > p {{ margin: 0; }}
   .frame {{ overflow: hidden; }}
   .frame > a {{ display: block; }}
@@ -277,9 +282,11 @@ function groupDays() {{
     const key = localDayKey(iso);
     if (key !== currentKey) {{
       currentKey = key;
-      const section = document.createElement('section');
+      const section = document.createElement('details');
       section.className = 'day';
-      const head = document.createElement('div');
+      // Folders are clickable; the newest day starts open, older days folded.
+      section.open = sections.length === 0;
+      const head = document.createElement('summary');
       head.className = 'day-head';
       const title = document.createElement('h2');
       title.className = 'section-title';

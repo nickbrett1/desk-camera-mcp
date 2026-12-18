@@ -172,6 +172,7 @@ def test_live_preview_endpoint_does_not_store(app_service):
         assert 'class="when" datetime=' in page
         assert 'data-captured-at="' in page
         assert "function groupDays()" in page
+        assert "document.createElement('details')" in page
         assert 'id="frames"' in page
 
         r = client.get("/api/preview.jpg")
