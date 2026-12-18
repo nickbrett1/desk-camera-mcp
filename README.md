@@ -45,6 +45,7 @@ past images.
 | `GET /stats` | frame count, total bytes, oldest/newest `captured_at`, retention cap, uptime — drives a Homepage `customapi` widget |
 | `GET /` | viewer gallery (newest first, thumbnails, label/note, delete button, Capture now with live view) |
 | `GET /frames/<id>.jpg` | the JPEG |
+| `GET /theme.css` | the house design-language theme (`@nb/theme`, lifted verbatim from `ui-registry`) |
 | `POST /api/frames/<id>/delete` | delete row + file |
 | `POST /api/capture` | capture a frame now (same path as `capture_image`); frame is stored |
 | `GET /api/preview.jpg` | live-view frame: not stored, `no-store`, `X-Captured-At` header |

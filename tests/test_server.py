@@ -192,6 +192,13 @@ def test_apple_touch_icon_and_favicon(app_service):
             # IHDR width/height both 180
             assert r.content[16:24] == (180).to_bytes(4, "big") * 2
         assert 'rel="apple-touch-icon"' in client.get("/").text
+        page = client.get("/").text
+        assert 'href="/theme.css"' in page
+        css = client.get("/theme.css")
+        assert css.status_code == 200
+        assert css.headers["content-type"].startswith("text/css")
+        assert "--bg: #0b1220" in css.text
+        assert ".card" in css.text
 
 
 def test_mcp_endpoint_available_over_http(app_service):

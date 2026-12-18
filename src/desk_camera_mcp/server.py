@@ -6,6 +6,7 @@ HTTP routes on the same listener as ``/mcp``:
 * ``GET /stats``   — frame count, bytes, oldest/newest, retention cap, uptime
 * ``GET /``        — viewer gallery (newest first, thumbnails, delete button)
 * ``GET /frames/{id}.jpg`` — the JPEG itself
+* ``GET /theme.css`` — the house design-language theme (``@nb/theme``)
 * ``GET /apple-touch-icon.png``, ``GET /icon.png`` — the app icon (iOS + favicon)
 * ``POST /api/frames/{id}/delete`` — delete row + file (used by the gallery)
 * ``POST /api/capture`` — capture a new frame now (the gallery's Capture button)
@@ -31,6 +32,7 @@ from starlette.routing import Route
 from .capture import CaptureError
 from .icon import render_png
 from .service import DeskCameraService
+from .theme import THEME_CSS
 
 
 def _frame_text(frame: dict[str, Any]) -> str:
@@ -141,70 +143,72 @@ def _gallery_html(service: DeskCameraService) -> str:
         dims = f"{frame['width']}×{frame['height']}"
         cards.append(
             f"""
-      <div class="card">
+      <div class="card frame">
         <a href="/frames/{fid}.jpg" target="_blank">
           <img src="/frames/{fid}.jpg" alt="{label or fid}" loading="lazy">
         </a>
         <div class="meta">
-          <div class="id">{fid}</div>
+          <div class="id num">{fid}</div>
           <time class="when" datetime="{captured}">{captured}</time>
           <div class="label">{label}</div>
           <div class="note">{note}</div>
-          <div class="size">{dims} · {size} bytes</div>
-          <button onclick="del('{fid}')">delete</button>
+          <div class="size hint">{dims} · {size} bytes</div>
+          <button class="btn" onclick="del('{fid}')">Delete</button>
         </div>
       </div>"""
         )
-    body = "\n".join(cards) if cards else "<p>No frames captured yet.</p>"
+    body = "\n".join(cards) if cards else '<p class="hint">No frames captured yet.</p>'
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#2b2f6b">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Desk Camera">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="180x180" href="/icon.png">
+<link rel="stylesheet" href="/theme.css">
 <title>desk-camera</title>
 <style>
-  body {{ font-family: system-ui, sans-serif; margin: 1.5rem; background: #111; color: #eee; }}
-  .top {{ display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }}
-  h1 {{ margin: 0; font-size: 1.3rem; }}
-  .capture {{ background: #1f7a6f; color: #fff; border: 0; padding: 0.5rem 1rem; border-radius: 6px; font-size: 0.9rem; cursor: pointer; }}
-  .capture[disabled] {{ opacity: 0.6; cursor: wait; }}
-  .live {{ background: #1c1c1c; border-radius: 8px; padding: 0.7rem; margin-bottom: 1.2rem; max-width: 720px; }}
-  .live-head {{ display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; font-size: 0.9rem; }}
-  .live-dot {{ width: 0.6rem; height: 0.6rem; border-radius: 50%; background: #e5484d; }}
-  .live-dot.paused {{ background: #666; }}
-  .live-status {{ color: #999; font-size: 0.8rem; flex: 1; }}
-  .live-toggle {{ background: #333; color: #eee; border: 0; padding: 0.25rem 0.6rem; border-radius: 4px; cursor: pointer; font-size: 0.75rem; }}
-  .live-stage {{ background: #000; border-radius: 6px; overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }}
+  /* Layout only — colours, type, radii and primitives come from /theme.css (the house theme). */
+  body {{ padding: calc(14px + var(--safe-top)) calc(14px + var(--safe-right)) calc(28px + var(--safe-bottom)) calc(14px + var(--safe-left)); }}
+  .top {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }}
+  .top h1 {{ margin: 0; }}
+  .live {{ padding: 10px; margin-bottom: 14px; max-width: 720px; }}
+  .live-head {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }}
+  .live-dot {{ width: 7px; height: 7px; border-radius: 50%; background: var(--bad); }}
+  .live-dot.paused {{ background: var(--neutral); }}
+  .live-status {{ flex: 1; min-width: 0; }}
+  .live-stage {{ background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }}
   .live-stage img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
-  .when {{ display: block; }}
-  .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; }}
-  .card {{ background: #1c1c1c; border-radius: 8px; overflow: hidden; }}
-  .card img {{ width: 100%; height: 180px; object-fit: cover; display: block; background: #000; }}
-  .meta {{ padding: 0.6rem; font-size: 0.8rem; line-height: 1.35; }}
-  .id {{ font-family: monospace; color: #9ad; }}
-  .when {{ color: #999; }}
-  .label {{ font-weight: 600; }}
-  .note {{ color: #ccc; }}
-  .size {{ color: #888; margin-bottom: 0.4rem; }}
-  button {{ background: #633; color: #fff; border: 0; padding: 0.3rem 0.7rem; border-radius: 4px; cursor: pointer; }}
+  .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }}
+  .frame {{ overflow: hidden; }}
+  .frame > a {{ display: block; }}
+  .frame img {{ width: 100%; height: 180px; object-fit: cover; display: block; background: var(--bg-sunken); }}
+  .meta {{ padding: 10px; display: flex; flex-direction: column; gap: 3px; }}
+  .id {{ color: var(--ink-muted); font-size: 11px; }}
+  .when {{ color: var(--ink-faint); font-size: 11px; font-family: var(--mono); font-variant-numeric: tabular-nums; }}
+  .label {{ font-weight: 600; color: var(--ink-strong); }}
+  .label:empty, .note:empty {{ display: none; }}
+  .note {{ color: var(--ink-dim); }}
+  .size {{ margin-bottom: 4px; }}
+  .meta .btn {{ align-self: flex-start; }}
 </style>
 </head>
 <body>
 <div class="top">
-<h1>desk-camera <span id="count">{len(frames)}</span> frames</h1>
-<button id="capture" class="capture" onclick="shoot()">Capture now</button>
+<h1 class="lede">desk-camera</h1>
+<span class="pill info" id="count">{len(frames)} frames</span>
+<button id="capture" class="btn primary" onclick="shoot()">Capture now</button>
 </div>
-<div class="live">
+<div class="card live">
   <div class="live-head">
     <span class="live-dot" id="live-dot"></span>
-    <strong>Live view</strong>
-    <span id="live-status" class="live-status">starting…</span>
-    <button id="live-toggle" class="live-toggle" onclick="toggleLive()">Pause</button>
+    <span class="micro">Live view</span>
+    <span id="live-status" class="live-status hint">starting…</span>
+    <button id="live-toggle" class="btn" onclick="toggleLive()">Pause</button>
   </div>
   <div class="live-stage">
     <img id="live" alt="Live view of the desk">
@@ -321,6 +325,11 @@ def create_http_app(service: DeskCameraService) -> Starlette:
     async def gallery(_request: Request) -> HTMLResponse:
         return HTMLResponse(_gallery_html(service))
 
+    async def theme_css(_request: Request) -> Response:
+        return Response(
+            content=THEME_CSS, media_type="text/css", headers={"Cache-Control": "no-cache"}
+        )
+
     async def frame_file(_request: Request) -> Response:
         frame_id = _request.path_params["frame_id"]
         frame = service.get_image(frame_id)
@@ -382,6 +391,7 @@ def create_http_app(service: DeskCameraService) -> Starlette:
     app.router.routes.extend(
         [
             Route("/", gallery, methods=["GET"]),
+            Route("/theme.css", theme_css, methods=["GET"]),
             Route("/healthz", healthz, methods=["GET"]),
             Route("/stats", stats, methods=["GET"]),
             Route("/frames/{frame_id}.jpg", frame_file, methods=["GET"]),
