@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .capture import CaptureError, capture_to_file
+from .capture import CaptureError, capture_to_file, resolve_launcher
 from .config import Config
 from .jpeg import jpeg_dimensions
 from .store import Store, new_id
@@ -49,6 +49,7 @@ class DeskCameraService:
             max_age_days=self.config.max_age_days,
         )
         self.started_at = time.time()
+        self.launcher = resolve_launcher(self.config.capture_launcher)
 
     # -- capture --------------------------------------------------------
 
@@ -70,6 +71,7 @@ class DeskCameraService:
                 imagesnap=self.config.imagesnap,
                 device=self.config.device,
                 timeout=self.config.capture_timeout,
+                launcher=self.launcher,
             )
             data = tmp_path.read_bytes()
             width, height = jpeg_dimensions(data)

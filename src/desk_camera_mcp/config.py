@@ -46,6 +46,9 @@ class Config:
     data_dir: Path = Path.home() / ".local/share/desk-camera"
     imagesnap: str = "/opt/homebrew/bin/imagesnap"
     capture_timeout: float = 90.0
+    # auto -> launchctl on macOS (TCC requires launchd to be the job parent),
+    # direct elsewhere.
+    capture_launcher: str = "auto"
 
     @property
     def db_path(self) -> Path:
@@ -71,4 +74,5 @@ class Config:
             ).expanduser(),
             imagesnap=_env_str("DESK_CAMERA_IMAGESNAP", "/opt/homebrew/bin/imagesnap"),
             capture_timeout=float(_env_int("DESK_CAMERA_CAPTURE_TIMEOUT", 90)),
+            capture_launcher=_env_str("DESK_CAMERA_CAPTURE_LAUNCHER", "auto"),
         )

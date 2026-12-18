@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -139,3 +140,54 @@ def test_parallel_captures_are_serialised(tmp_path: Path):
         t.join()
     assert not errors
     assert log.read_text().count("run") == 3
+
+
+def test_resolve_launcher():
+    from desk_camera_mcp.capture import resolve_launcher
+
+    assert resolve_launcher("auto", platform="darwin") == "launchctl"
+    assert resolve_launcher("auto", platform="linux") == "direct"
+    assert resolve_launcher("launchctl", platform="linux") == "launchctl"
+    assert resolve_launcher("direct", platform="darwin") == "direct"
+    with pytest.raises(ValueError):
+        resolve_launcher("bogus", platform="linux")
+
+
+def test_launchctl_launcher_submits_job(monkeypatch, tmp_path: Path):
+    """launchctl mode submits imagesnap to launchd as the job process."""
+    import desk_camera_mcp.capture as cap
+
+    calls: list[list[str]] = []
+    state = {"submitted": False, "dest": tmp_path / "out.jpg"}
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[0] == "/bin/launchctl" and cmd[1] == "submit":
+            state["submitted"] = True
+            state["dest"].write_bytes(make_jpeg())
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[0] == "/bin/launchctl" and cmd[1] == "list":
+            return subprocess.CompletedProcess(
+                cmd, 0, '{\n\t"LastExitStatus" = 0;\n\t"Label" = "x";\n}', ""
+            )
+        raise AssertionError(f"unexpected command {cmd}")
+
+    monkeypatch.setattr(cap.subprocess, "run", fake_run)
+    dest = tmp_path / "out.jpg"
+    cap.capture_to_file(
+        dest,
+        imagesnap="/opt/homebrew/bin/imagesnap",
+        device="UVC Camera",
+        timeout=5,
+        launcher="launchctl",
+    )
+    assert dest.read_bytes().startswith(b"\xff\xd8\xff")
+    submit = next(c for c in calls if c[:2] == ["/bin/launchctl", "submit"])
+    assert submit[submit.index("--") + 1 :] == [
+        "/opt/homebrew/bin/imagesnap",
+        "-d",
+        "UVC Camera",
+        "-w",
+        "1",
+        str(dest),
+    ]
