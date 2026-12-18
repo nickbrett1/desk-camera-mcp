@@ -178,7 +178,7 @@ def test_live_preview_endpoint_does_not_store(app_service):
         assert r.headers["x-captured-at"].endswith("+00:00")
         # A preview is never recorded as a frame.
         assert len(app_service.list_images()) == 1
-        assert len(list((app_service.config.data_dir / "frames").glob("*.jpg"))) == 1
+        assert len(list((app_service.config.data_dir / "frames").rglob("*.jpg"))) == 1
 
 
 def test_apple_touch_icon_and_favicon(app_service):

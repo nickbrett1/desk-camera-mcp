@@ -21,7 +21,8 @@ def test_capture_image_records_row_and_file(service: DeskCameraService, data_dir
     assert len(frame["sha256"]) == 64
     path = Path(frame["path"])
     assert path.is_file()
-    assert path.parent == data_dir / "frames"
+    assert path.parent.parent == data_dir / "frames"
+    assert len(path.parent.name) == 8 and path.parent.name.isdigit()
     assert path.name == f"{frame['id']}.jpg"
     assert path.read_bytes().startswith(b"\xff\xd8\xff")
     # no temp files left behind
@@ -49,7 +50,7 @@ def test_capture_retention_prunes(service: DeskCameraService):
     remaining = [f["id"] for f in service.list_images(limit=10)]
     assert remaining == list(reversed(ids[2:]))
     for gone in ids[:2]:
-        assert not (service.store.frames_dir / f"{gone}.jpg").exists()
+        assert not list(service.store.frames_dir.rglob(f"{gone}.jpg"))
 
 
 def test_latest_get_list_find(service: DeskCameraService):

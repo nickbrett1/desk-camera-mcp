@@ -62,8 +62,8 @@ class DeskCameraService:
         now = datetime.now(UTC)
         frame_id = new_id(now)
         captured_at = format_utc(now)
-        final_path = self.store.frames_dir / f"{frame_id}.jpg"
-        tmp_path = self.store.frames_dir / f".tmp-{frame_id}.jpg"
+        final_path = self.store.frame_path(frame_id, captured_at)
+        tmp_path = final_path.with_name(f".tmp-{frame_id}.jpg")
 
         try:
             capture_to_file(
@@ -82,6 +82,7 @@ class DeskCameraService:
         except Exception:
             try:
                 tmp_path.unlink(missing_ok=True)
+                final_path.parent.rmdir()  # only removes it when empty
             except OSError:
                 pass
             raise

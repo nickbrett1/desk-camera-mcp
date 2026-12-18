@@ -92,6 +92,15 @@ has no resolution option and always grabs 1920x1080. See `deploy/README.md` for
 the build and the TCC caveat (the grant is keyed on the binary's path + adhoc
 cdhash).
 
+### Storage layout: one folder per day
+
+JPEGs live in `frames/<YYYYMMDD>/<id>.jpg` (UTC day, from the frame id), so the
+directory is browsable by day. The DB row still stores the absolute `path`, and
+the gallery/MCP routes resolve through the row, so nothing depends on the
+layout. On startup the store migrates any legacy flat `frames/<id>.jpg` files
+into their day folder and updates the row. Empty day folders are removed when
+their last frame is deleted or pruned.
+
 ### Two directories, on purpose
 
 - `DESK_CAMERA_DATA_DIR` = `~/.local/share/desk-camera` — the server's data

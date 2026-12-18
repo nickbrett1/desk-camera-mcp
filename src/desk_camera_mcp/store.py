@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 import sqlite3
 from collections.abc import Iterator
@@ -57,6 +58,68 @@ class Store:
         self.frames_dir.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+        self.migrate_layout()
+
+    # -- layout ---------------------------------------------------------
+
+    @staticmethod
+    def day_key(frame_id: str, captured_at: str | None = None) -> str:
+        """UTC day (``YYYYMMDD``) a frame belongs to, from its id or timestamp."""
+        if len(frame_id) >= 8 and frame_id[:8].isdigit():
+            return frame_id[:8]
+        if captured_at:
+            try:
+                return datetime.fromisoformat(captured_at).astimezone(UTC).strftime(
+                    "%Y%m%d"
+                )
+            except ValueError:
+                pass
+        return "unknown"
+
+    def frame_path(self, frame_id: str, captured_at: str | None = None) -> Path:
+        """Absolute JPEG path for a frame: ``frames/<YYYYMMDD>/<id>.jpg``.
+
+        Creates the day folder on demand.
+        """
+        day_dir = self.frames_dir / self.day_key(frame_id, captured_at)
+        day_dir.mkdir(parents=True, exist_ok=True)
+        return day_dir / f"{frame_id}.jpg"
+
+    def migrate_layout(self) -> list[str]:
+        """Move legacy flat ``frames/<id>.jpg`` files into their day folders.
+
+        Rows already store an absolute path, so anything under a day folder is
+        left alone. Returns the ids that were moved.
+        """
+        moved: list[str] = []
+        with self._connect() as conn:
+            rows = conn.execute("SELECT id, captured_at, path FROM frames").fetchall()
+            for row in rows:
+                old = Path(row["path"])
+                if old.parent != self.frames_dir:
+                    continue
+                new = self.frame_path(row["id"], row["captured_at"])
+                if new == old:
+                    continue
+                if old.is_file():
+                    os.replace(old, new)
+                elif new.is_file():
+                    pass
+                else:
+                    continue
+                conn.execute(
+                    "UPDATE frames SET path = ? WHERE id = ?", (str(new), row["id"])
+                )
+                moved.append(row["id"])
+        return moved
+
+    def _remove_empty_day_dirs(self) -> None:
+        for child in self.frames_dir.iterdir():
+            if child.is_dir() and len(child.name) == 8 and child.name.isdigit():
+                try:
+                    child.rmdir()
+                except OSError:
+                    pass
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -118,6 +181,7 @@ class Store:
             path.unlink(missing_ok=True)
         except OSError:
             pass
+        self._remove_empty_day_dirs()
         return True
 
     def prune(self, now: datetime | None = None) -> list[str]:
@@ -163,6 +227,8 @@ class Store:
                 Path(path).unlink(missing_ok=True)
             except OSError:
                 pass
+        if paths:
+            self._remove_empty_day_dirs()
         return deleted
 
     # -- reads ----------------------------------------------------------

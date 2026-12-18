@@ -8,7 +8,7 @@ from desk_camera_mcp.timeparse import format_utc
 def _insert(store: Store, n: int, *, when: datetime, label: str | None = None, note: str | None = None):
     """Insert a synthetic frame row + file (no camera)."""
     frame_id = when.astimezone(UTC).strftime("%Y%m%dT%H%M%S") + f"-{n:04x}"
-    path = store.frames_dir / f"{frame_id}.jpg"
+    path = store.frame_path(frame_id, format_utc(when))
     path.write_bytes(b"\xff\xd8\xff" + str(n).encode())
     store.insert_frame(
         frame_id=frame_id,
@@ -90,10 +90,11 @@ def test_prune_count_only(tmp_path: Path):
     assert set(deleted) == set(ids[:2])
     remaining = [r["id"] for r in store.list_images(limit=10)]
     assert remaining == list(reversed(ids[2:]))
+    day = store.frames_dir / "20261217"
     for old in ids[:2]:
-        assert not (store.frames_dir / f"{old}.jpg").exists()
+        assert not (day / f"{old}.jpg").exists()
     for kept in ids[2:]:
-        assert (store.frames_dir / f"{kept}.jpg").exists()
+        assert (day / f"{kept}.jpg").exists()
 
 
 def test_prune_max_age(tmp_path: Path):
@@ -110,10 +111,12 @@ def test_prune_max_age(tmp_path: Path):
 def test_delete_removes_row_and_file(tmp_path: Path):
     store = Store(tmp_path / "d")
     fid = _insert(store, 1, when=datetime(2026, 12, 17, 10, 0, 0, tzinfo=UTC))
-    assert (store.frames_dir / f"{fid}.jpg").exists()
+    day = store.frames_dir / "20261217"
+    assert (day / f"{fid}.jpg").exists()
     assert store.delete(fid) is True
     assert store.get(fid) is None
-    assert not (store.frames_dir / f"{fid}.jpg").exists()
+    assert not (day / f"{fid}.jpg").exists()
+    assert not day.exists()  # empty day folder is cleaned up
     assert store.delete(fid) is False
 
 
@@ -127,3 +130,43 @@ def test_stats(tmp_path: Path):
     assert s["oldest_captured_at"] == format_utc(base)
     assert s["newest_captured_at"] == format_utc(base + timedelta(seconds=1))
     assert s["total_bytes"] > 0
+
+
+def test_frame_path_groups_by_utc_day(tmp_path: Path):
+    store = Store(tmp_path / "d")
+    when = datetime(2026, 12, 17, 23, 59, 59, tzinfo=UTC)
+    fid = new_id(when)
+    path = store.frame_path(fid, format_utc(when))
+    assert path == store.frames_dir / "20261217" / f"{fid}.jpg"
+    assert path.parent.is_dir()
+    # falls back to captured_at when the id has no date prefix
+    assert store.frame_path("odd-id", "2026-12-18T01:02:03+00:00") == (
+        store.frames_dir / "20261218" / "odd-id.jpg"
+    )
+
+
+def test_migrate_layout_moves_legacy_flat_files(tmp_path: Path):
+    data_dir = tmp_path / "d"
+    store = Store(data_dir)
+    when = datetime(2026, 12, 17, 10, 0, 0, tzinfo=UTC)
+    fid = when.strftime("%Y%m%dT%H%M%S") + "-abcd"
+    legacy = store.frames_dir / f"{fid}.jpg"
+    legacy.write_bytes(b"\xff\xd8\xfflegacy")
+    store.insert_frame(
+        frame_id=fid,
+        captured_at=format_utc(when),
+        label=None,
+        note=None,
+        width=64,
+        height=48,
+        size_bytes=legacy.stat().st_size,
+        sha256="0" * 64,
+        path=legacy,
+    )
+    reopened = Store(data_dir)
+    expected = store.frames_dir / "20261217" / f"{fid}.jpg"
+    assert expected.is_file()
+    assert not legacy.exists()
+    assert reopened.get(fid)["path"] == str(expected)
+    # already-migrated rows are left alone
+    assert Store(data_dir).migrate_layout() == []
