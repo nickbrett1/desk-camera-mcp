@@ -72,6 +72,7 @@ class DeskCameraService:
                 device=self.config.device,
                 timeout=self.config.capture_timeout,
                 launcher=self.launcher,
+                request_path=self.config.capture_request,
             )
             data = tmp_path.read_bytes()
             width, height = jpeg_dimensions(data)

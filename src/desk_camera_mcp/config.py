@@ -58,6 +58,14 @@ class Config:
     def frames_dir(self) -> Path:
         return self.data_dir / "frames"
 
+    @property
+    def capture_request(self) -> Path:
+        """File the launchctl capture helper reads its destination path from."""
+        raw = os.environ.get("DESK_CAMERA_CAPTURE_REQUEST")
+        if raw:
+            return Path(raw).expanduser()
+        return self.data_dir / ".capture-request"
+
     @classmethod
     def from_env(cls) -> Config:
         return cls(

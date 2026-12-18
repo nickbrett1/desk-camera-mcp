@@ -153,18 +153,17 @@ def test_resolve_launcher():
         resolve_launcher("bogus", platform="linux")
 
 
-def test_launchctl_launcher_submits_job(monkeypatch, tmp_path: Path):
-    """launchctl mode submits imagesnap to launchd as the job process."""
+def test_launchctl_launcher_kickstarts_helper(monkeypatch, tmp_path: Path):
+    """launchctl mode writes a request file and kickstarts the helper job."""
     import desk_camera_mcp.capture as cap
 
     calls: list[list[str]] = []
-    state = {"submitted": False, "dest": tmp_path / "out.jpg"}
+    dest = tmp_path / "out.jpg"
 
     def fake_run(cmd, **kwargs):
         calls.append(list(cmd))
-        if cmd[0] == "/bin/launchctl" and cmd[1] == "submit":
-            state["submitted"] = True
-            state["dest"].write_bytes(make_jpeg())
+        if cmd[0] == "/bin/launchctl" and cmd[1] == "kickstart":
+            dest.write_bytes(make_jpeg())
             return subprocess.CompletedProcess(cmd, 0, "", "")
         if cmd[0] == "/bin/launchctl" and cmd[1] == "list":
             return subprocess.CompletedProcess(
@@ -173,21 +172,44 @@ def test_launchctl_launcher_submits_job(monkeypatch, tmp_path: Path):
         raise AssertionError(f"unexpected command {cmd}")
 
     monkeypatch.setattr(cap.subprocess, "run", fake_run)
-    dest = tmp_path / "out.jpg"
+    req = tmp_path / ".capture-request"
     cap.capture_to_file(
         dest,
         imagesnap="/opt/homebrew/bin/imagesnap",
         device="UVC Camera",
         timeout=5,
         launcher="launchctl",
+        request_path=req,
     )
     assert dest.read_bytes().startswith(b"\xff\xd8\xff")
-    submit = next(c for c in calls if c[:2] == ["/bin/launchctl", "submit"])
-    assert submit[submit.index("--") + 1 :] == [
-        "/opt/homebrew/bin/imagesnap",
-        "-d",
-        "UVC Camera",
-        "-w",
-        "1",
-        str(dest),
-    ]
+    assert req.read_text() == str(dest)
+    kick = next(c for c in calls if c[:2] == ["/bin/launchctl", "kickstart"])
+    assert kick[-1].endswith("/" + cap.HELPER_LABEL)
+
+
+def test_launchctl_helper_exit_status_surfaces_error(monkeypatch, tmp_path: Path):
+    import desk_camera_mcp.capture as cap
+
+    dest = tmp_path / "out.jpg"
+    req = tmp_path / ".capture-request"
+    states = iter([(True, None), (False, 1)])
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "/bin/launchctl" and cmd[1] == "kickstart":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[0] == "/bin/launchctl" and cmd[1] == "list":
+            running, status = next(states, (False, 1))
+            text = '"PID" = 123;' if running else f'"LastExitStatus" = {status};'
+            return subprocess.CompletedProcess(cmd, 0, text, "")
+        raise AssertionError(f"unexpected command {cmd}")
+
+    monkeypatch.setattr(cap.subprocess, "run", fake_run)
+    with pytest.raises(CaptureError, match="exited 1"):
+        cap.capture_to_file(
+            dest,
+            imagesnap="/opt/homebrew/bin/imagesnap",
+            device="UVC Camera",
+            timeout=5,
+            launcher="launchctl",
+            request_path=req,
+        )

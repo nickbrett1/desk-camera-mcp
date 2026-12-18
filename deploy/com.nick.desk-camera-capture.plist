@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Capture helper LaunchAgent for desk-camera-mcp.
+
+  TCC attributes camera access to the process launchd started. The server's
+  main process is python, so an imagesnap child of python is denied and hangs.
+  This job is `sh -c 'exec imagesnap …'` — the shell exec replaces itself, so
+  imagesnap IS the job's process and inherits the grant.
+
+  No RunAtLoad / KeepAlive: the server triggers it per capture with
+  `launchctl kickstart -k gui/<uid>/com.nick.desk-camera-capture` after writing
+  the destination path to the request file.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nick.desk-camera-capture</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec "$DESK_CAMERA_IMAGESNAP" -d "$DESK_CAMERA_DEVICE" -w 1 "$(cat "$DESK_CAMERA_CAPTURE_REQUEST")"</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>DESK_CAMERA_DEVICE</key>
+    <string>UVC Camera</string>
+    <key>DESK_CAMERA_IMAGESNAP</key>
+    <string>/opt/homebrew/bin/imagesnap</string>
+    <key>DESK_CAMERA_CAPTURE_REQUEST</key>
+    <string>/Users/nick/.local/share/desk-camera/.capture-request</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>KeepAlive</key>
+  <false/>
+
+  <key>ThrottleInterval</key>
+  <integer>1</integer>
+
+  <key>StandardOutPath</key>
+  <string>/Users/nick/.local/share/desk-camera/capture-stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/nick/.local/share/desk-camera/capture-stderr.log</string>
+</dict>
+</plist>

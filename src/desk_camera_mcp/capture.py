@@ -7,19 +7,21 @@ camera should produce an error rather than a corrupt file.
 Two ways to launch ``imagesnap``:
 
 * ``direct`` — a plain subprocess (Linux / unit tests / manual runs).
-* ``launchctl`` — ``launchctl submit -l <label> -- imagesnap …``, so launchd
-  is the job's parent. **This is required on the Mac Studio under launchd**:
-  macOS TCC attributes camera access to the process launchd started. The
-  LaunchAgent's main process is python, so an imagesnap *child* of python is
-  denied and hangs (no prompt can be shown); an imagesnap started directly by
-  launchd (or via ``launchctl submit``) inherits the grant and works. Measured
-  2026-12-18.
+* ``launchctl`` — writes the destination path to a request file and
+  ``launchctl kickstart -k gui/<uid>/com.nick.desk-camera-capture``, a small
+  helper LaunchAgent whose job is ``/bin/sh -c 'exec imagesnap …'``.
+  **This is required on the Mac Studio under launchd**: macOS TCC attributes
+  camera access to the process launchd started. The server's main process is
+  python, so an imagesnap *child* of python is denied and hangs (no prompt can
+  be shown); an imagesnap that launchd starts itself (as the helper job's
+  process, via the shell's ``exec``) inherits the grant and works. Measured
+  2026-12-18. (``launchctl submit`` would also be launchd-started, but submit
+  jobs are keepalive and respawn forever — don't use it.)
 """
 
 from __future__ import annotations
 
-import re
-import secrets
+import os
 import shutil
 import subprocess
 import threading
@@ -32,8 +34,8 @@ from .jpeg import InvalidJpegError, jpeg_dimensions
 # One lock for the whole process. The camera is a single device.
 _CAPTURE_LOCK = threading.Lock()
 
-_PID_RE = re.compile(r'"PID"\s*=\s*(\d+);')
-_EXIT_RE = re.compile(r'"LastExitStatus"\s*=\s*(-?\d+);')
+HELPER_LABEL = "com.nick.desk-camera-capture"
+DEFAULT_REQUEST_PATH = Path.home() / ".local/share/desk-camera/.capture-request"
 
 
 class CaptureError(RuntimeError):
@@ -89,8 +91,8 @@ def _run_direct(
     return proc.returncode, (proc.stderr or proc.stdout or "").strip()
 
 
-def _launchctl_job_state(label: str) -> tuple[bool, int | None]:
-    """Return ``(exists, exit_status)`` for a submitted launchd job."""
+def _helper_state(label: str) -> tuple[bool, int | None]:
+    """Return ``(running, last_exit_status)`` for the capture helper job."""
     proc = subprocess.run(
         ["/bin/launchctl", "list", label],
         capture_output=True,
@@ -100,64 +102,77 @@ def _launchctl_job_state(label: str) -> tuple[bool, int | None]:
     out = proc.stdout or ""
     if proc.returncode != 0:
         return False, None
-    if _PID_RE.search(out):
-        return True, None
-    m = _EXIT_RE.search(out)
-    return True, int(m.group(1)) if m else None
+    running = '"PID"' in out
+    status: int | None = None
+    for line in out.splitlines():
+        if '"LastExitStatus"' in line:
+            raw = line.split("=")[-1].strip().rstrip(";")
+            try:
+                status = int(raw)
+            except ValueError:
+                status = None
+            break
+    return running, status
 
 
 def _run_launchctl(
-    dest: Path, *, imagesnap: str, device: str, timeout: float
+    dest: Path,
+    *,
+    imagesnap: str,
+    device: str,
+    timeout: float,
+    request_path: Path | None = None,
 ) -> tuple[int, str]:
-    """Run imagesnap as a launchd-submitted job so TCC sees it as the job."""
-    label = f"com.nick.desk-camera-capture-{secrets.token_hex(4)}"
-    out_path = dest.with_name(dest.name + ".out")
-    err_path = dest.with_name(dest.name + ".err")
-    cmd = [
-        "/bin/launchctl",
-        "submit",
-        "-l",
-        label,
-        "-o",
-        str(out_path),
-        "-e",
-        str(err_path),
-        "--",
-        *build_command(imagesnap, device, dest),
-    ]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
-    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-        raise CaptureError(f"could not submit launchd capture job: {exc}") from exc
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise CaptureError(f"launchctl submit failed: {detail}")
+    """Trigger the capture helper LaunchAgent and wait for its exit status."""
+    req = request_path or DEFAULT_REQUEST_PATH
+    req.parent.mkdir(parents=True, exist_ok=True)
+    tmp = req.with_name(req.name + ".tmp")
+    tmp.write_text(str(dest))
+    os.replace(tmp, req)
 
-    deadline = time.monotonic() + timeout
-    status: int | None = None
-    while time.monotonic() < deadline:
-        exists, status = _launchctl_job_state(label)
-        if exists and status is not None:
-            break
-        if not exists and dest.exists() and dest.stat().st_size > 0:
-            # The job finished and was reaped; the file is what matters.
-            status = 0
-            break
-        time.sleep(0.25)
-    else:
-        subprocess.run(
-            ["/bin/launchctl", "remove", label],
+    target = f"gui/{os.getuid()}/{HELPER_LABEL}"
+    try:
+        proc = subprocess.run(
+            ["/bin/launchctl", "kickstart", "-k", target],
             capture_output=True,
+            text=True,
+            timeout=15,
             check=False,
         )
-        _cleanup(out_path, err_path)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        raise CaptureError(f"could not start capture helper: {exc}") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise CaptureError(
+            f"capture helper {HELPER_LABEL} is not loaded or did not start: {detail}"
+        )
+
+    start = time.monotonic()
+    deadline = start + timeout
+    saw_running = False
+    status: int | None = None
+    while time.monotonic() < deadline:
+        running, status = _helper_state(HELPER_LABEL)
+        if running:
+            saw_running = True
+        elif saw_running:
+            break
+        elif dest.exists() and dest.stat().st_size > 0:
+            # Job finished so fast we never observed its PID.
+            status = 0
+            break
+        elif time.monotonic() - start > 3 and status is not None:
+            # A previous run's status; the helper did not start this capture.
+            break
+        time.sleep(0.15)
+    else:
         raise CaptureError(f"imagesnap timed out after {timeout:g}s")
 
-    detail = err_path.read_text(errors="replace").strip() if err_path.exists() else ""
+    detail = ""
     if status != 0:
-        out_text = out_path.read_text(errors="replace").strip() if out_path.exists() else ""
-        detail = detail or out_text
-    _cleanup(out_path, err_path)
+        log = req.parent / "capture-stderr.log"
+        if log.exists():
+            detail = log.read_text(errors="replace")[-2000:].strip()
     return status or 0, detail
 
 
@@ -168,6 +183,7 @@ def capture_to_file(
     device: str,
     timeout: float,
     launcher: str = "direct",
+    request_path: Path | None = None,
 ) -> None:
     """Run imagesnap into ``dest`` and verify the result is a real JPEG."""
     with _CAPTURE_LOCK:
@@ -176,8 +192,11 @@ def capture_to_file(
         run: Callable[..., tuple[int, str]] = (
             _run_launchctl if launcher == "launchctl" else _run_direct
         )
+        kwargs: dict[str, object] = {}
+        if launcher == "launchctl":
+            kwargs["request_path"] = request_path
         returncode, detail = run(
-            dest, imagesnap=imagesnap, device=device, timeout=timeout
+            dest, imagesnap=imagesnap, device=device, timeout=timeout, **kwargs
         )
 
         if returncode != 0:
