@@ -49,6 +49,9 @@ class Config:
     # auto -> launchctl on macOS (TCC requires launchd to be the job parent),
     # direct elsewhere.
     capture_launcher: str = "auto"
+    # Lossless JPEG 180-degree rotation applied to every capture (the desk
+    # camera is mounted upside down). Empty string disables rotation.
+    jpegtran: str = "/opt/homebrew/bin/jpegtran"
 
     @property
     def db_path(self) -> Path:
@@ -83,4 +86,7 @@ class Config:
             imagesnap=_env_str("DESK_CAMERA_IMAGESNAP", "/opt/homebrew/bin/imagesnap"),
             capture_timeout=float(_env_int("DESK_CAMERA_CAPTURE_TIMEOUT", 90)),
             capture_launcher=_env_str("DESK_CAMERA_CAPTURE_LAUNCHER", "auto"),
+            jpegtran=os.environ.get(
+                "DESK_CAMERA_JPEGTRAN", "/opt/homebrew/bin/jpegtran"
+            ),
         )

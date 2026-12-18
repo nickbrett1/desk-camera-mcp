@@ -31,6 +31,7 @@ def app_service(config: Config, fake_imagesnap, tmp_path: Path):
         capture_timeout=5.0,
         host="127.0.0.1",
         port=0,
+        jpegtran=config.jpegtran,
     )
     return DeskCameraService(cfg)
 

@@ -30,6 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .jpeg import InvalidJpegError, jpeg_dimensions
+from .rotate import RotateError, rotate_180_in_place
 
 # One lock for the whole process. The camera is a single device.
 _CAPTURE_LOCK = threading.Lock()
@@ -184,8 +185,13 @@ def capture_to_file(
     timeout: float,
     launcher: str = "direct",
     request_path: Path | None = None,
+    jpegtran: str | None = None,
 ) -> None:
-    """Run imagesnap into ``dest`` and verify the result is a real JPEG."""
+    """Run imagesnap into ``dest`` and verify the result is a real JPEG.
+
+    If ``jpegtran`` is set, the JPEG is rotated 180 degrees in place (lossless)
+    before the capture lock is released.
+    """
     with _CAPTURE_LOCK:
         dest.parent.mkdir(parents=True, exist_ok=True)
         _cleanup(dest)
@@ -214,3 +220,10 @@ def capture_to_file(
         except InvalidJpegError as exc:
             _cleanup(dest)
             raise CaptureError(f"captured file is not a valid JPEG: {exc}") from exc
+
+        if jpegtran:
+            try:
+                rotate_180_in_place(dest, jpegtran=jpegtran)
+            except RotateError as exc:
+                _cleanup(dest)
+                raise CaptureError(f"could not rotate capture: {exc}") from exc

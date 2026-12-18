@@ -39,6 +39,7 @@ def live_server(config: Config, fake_imagesnap):
         capture_timeout=5.0,
         host="127.0.0.1",
         port=port,
+        jpegtran=config.jpegtran,
     )
     service = DeskCameraService(cfg)
     app = create_http_app(service)

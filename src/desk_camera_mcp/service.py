@@ -73,6 +73,7 @@ class DeskCameraService:
                 timeout=self.config.capture_timeout,
                 launcher=self.launcher,
                 request_path=self.config.capture_request,
+                jpegtran=self.config.jpegtran,
             )
             data = tmp_path.read_bytes()
             width, height = jpeg_dimensions(data)
@@ -118,6 +119,7 @@ class DeskCameraService:
             timeout=self.config.capture_timeout,
             launcher=self.launcher,
             request_path=self.config.capture_request,
+            jpegtran=self.config.jpegtran,
         )
         data = dest.read_bytes()
         return data, format_utc(datetime.now(UTC))

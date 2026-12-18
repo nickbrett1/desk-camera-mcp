@@ -36,6 +36,7 @@ def test_capture_failure_leaves_no_row(service: DeskCameraService, tmp_path: Pat
         data_dir=service.config.data_dir,
         imagesnap=str(bad),
         capture_timeout=5,
+        jpegtran=service.config.jpegtran,
     )
     with pytest.raises(CaptureError):
         service.capture_image()
@@ -107,10 +108,15 @@ def test_real_imagesnap_capture_when_available(tmp_path: Path):
     if not Path(imagesnap).is_file():
         pytest.skip("imagesnap not installed on this host")
 
+    jpegtran = shutil.which("jpegtran") or "/opt/homebrew/bin/jpegtran"
+    if not Path(jpegtran).is_file():
+        pytest.skip("jpegtran not installed on this host")
+
     cfg = Config(
         data_dir=tmp_path / "real",
         imagesnap=imagesnap,
         capture_timeout=90,
+        jpegtran=jpegtran,
     )
     svc = DeskCameraService(cfg)
     frame = svc.capture_image(label="real-capture")
