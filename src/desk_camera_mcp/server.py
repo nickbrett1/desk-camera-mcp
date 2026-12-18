@@ -9,12 +9,15 @@ HTTP routes on the same listener as ``/mcp``:
 * ``GET /apple-touch-icon.png``, ``GET /icon.png`` — the app icon (iOS + favicon)
 * ``POST /api/frames/{id}/delete`` — delete row + file (used by the gallery)
 * ``POST /api/capture`` — capture a new frame now (the gallery's Capture button)
+* ``GET /api/preview.jpg`` — live view: a fresh frame, never stored
 """
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
+import time
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP, Image
@@ -144,7 +147,7 @@ def _gallery_html(service: DeskCameraService) -> str:
         </a>
         <div class="meta">
           <div class="id">{fid}</div>
-          <div class="when">{captured}</div>
+          <time class="when" datetime="{captured}">{captured}</time>
           <div class="label">{label}</div>
           <div class="note">{note}</div>
           <div class="size">{dims} · {size} bytes</div>
@@ -170,6 +173,15 @@ def _gallery_html(service: DeskCameraService) -> str:
   h1 {{ margin: 0; font-size: 1.3rem; }}
   .capture {{ background: #1f7a6f; color: #fff; border: 0; padding: 0.5rem 1rem; border-radius: 6px; font-size: 0.9rem; cursor: pointer; }}
   .capture[disabled] {{ opacity: 0.6; cursor: wait; }}
+  .live {{ background: #1c1c1c; border-radius: 8px; padding: 0.7rem; margin-bottom: 1.2rem; max-width: 720px; }}
+  .live-head {{ display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; font-size: 0.9rem; }}
+  .live-dot {{ width: 0.6rem; height: 0.6rem; border-radius: 50%; background: #e5484d; }}
+  .live-dot.paused {{ background: #666; }}
+  .live-status {{ color: #999; font-size: 0.8rem; flex: 1; }}
+  .live-toggle {{ background: #333; color: #eee; border: 0; padding: 0.25rem 0.6rem; border-radius: 4px; cursor: pointer; font-size: 0.75rem; }}
+  .live-stage {{ background: #000; border-radius: 6px; overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }}
+  .live-stage img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
+  .when {{ display: block; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; }}
   .card {{ background: #1c1c1c; border-radius: 8px; overflow: hidden; }}
   .card img {{ width: 100%; height: 180px; object-fit: cover; display: block; background: #000; }}
@@ -187,18 +199,103 @@ def _gallery_html(service: DeskCameraService) -> str:
 <h1>desk-camera <span id="count">{len(frames)}</span> frames</h1>
 <button id="capture" class="capture" onclick="shoot()">Capture now</button>
 </div>
+<div class="live">
+  <div class="live-head">
+    <span class="live-dot" id="live-dot"></span>
+    <strong>Live view</strong>
+    <span id="live-status" class="live-status">starting…</span>
+    <button id="live-toggle" class="live-toggle" onclick="toggleLive()">Pause</button>
+  </div>
+  <div class="live-stage">
+    <img id="live" alt="Live view of the desk">
+  </div>
+</div>
 <div class="grid">{body}
 </div>
 <script>
+function fmtLocal(iso) {{
+  const d = new Date(iso);
+  if (isNaN(d)) return iso || '';
+  return d.toLocaleString(undefined, {{
+    weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit'
+  }});
+}}
+function rel(iso) {{
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  const s = Math.round((Date.now() - d.getTime()) / 1000);
+  if (s < 45) return 'just now';
+  if (s < 3600) return Math.round(s / 60) + ' min ago';
+  if (s < 86400) return Math.round(s / 3600) + ' h ago';
+  if (s < 7 * 86400) return Math.round(s / 86400) + ' d ago';
+  return '';
+}}
+const times = document.querySelectorAll('time.when');
+function renderTimes() {{
+  times.forEach(t => {{
+    const iso = t.getAttribute('datetime');
+    const r = rel(iso);
+    t.textContent = fmtLocal(iso) + (r ? ' · ' + r : '');
+    t.title = iso + ' (UTC)';
+  }});
+}}
+renderTimes();
+setInterval(renderTimes, 30000);
+
+let liveOn = true;
+let liveRunning = false;
+let liveUrl = null;
+const liveImg = document.getElementById('live');
+const liveStatus = document.getElementById('live-status');
+const liveDot = document.getElementById('live-dot');
+const liveToggle = document.getElementById('live-toggle');
+
+function sleep(ms) {{ return new Promise(r => setTimeout(r, ms)); }}
+async function liveLoop() {{
+  if (liveRunning) return;
+  liveRunning = true;
+  try {{
+  while (liveOn) {{
+    if (document.hidden) {{ await sleep(1000); continue; }}
+    try {{
+      const r = await fetch('/api/preview.jpg?t=' + Date.now(), {{cache: 'no-store'}});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const old = liveUrl;
+      liveUrl = url;
+      liveImg.src = url;
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 5000);
+      const at = r.headers.get('X-Captured-At');
+      liveStatus.textContent = at ? 'updated ' + fmtLocal(at) : 'updated';
+    }} catch (e) {{
+      liveStatus.textContent = 'preview unavailable (' + e.message + ')';
+    }}
+    await sleep(liveOn ? 750 : 1000);
+  }}
+  }} finally {{ liveRunning = false; }}
+}}
+function toggleLive() {{
+  liveOn = !liveOn;
+  liveToggle.textContent = liveOn ? 'Pause' : 'Resume';
+  liveDot.classList.toggle('paused', !liveOn);
+  if (liveOn) {{ liveStatus.textContent = 'resuming…'; liveLoop(); }}
+  else {{ liveStatus.textContent = 'paused'; }}
+}}
+liveLoop();
+
 async function shoot() {{
   const b = document.getElementById('capture');
   b.disabled = true; b.textContent = 'Capturing…';
+  liveOn = false;
   try {{
     const r = await fetch('/api/capture', {{method: 'POST'}});
     if (r.ok) {{ location.reload(); return; }}
     alert('capture failed: ' + r.status);
   }} catch (e) {{ alert('capture failed: ' + e); }}
   b.disabled = false; b.textContent = 'Capture now';
+  liveOn = true; liveDot.classList.remove('paused'); liveToggle.textContent = 'Pause'; liveLoop();
 }}
 async function del(id) {{
   if (!confirm('Delete ' + id + '?')) return;
@@ -235,6 +332,32 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             return JSONResponse({"error": "file missing"}, status_code=404)
         return Response(content=data, media_type="image/jpeg")
 
+    preview_lock = asyncio.Lock()
+    last_preview: dict[str, Any] = {"ts": 0.0, "data": b"", "captured_at": ""}
+
+    async def preview(_request: Request) -> Response:
+        # Coalesce: a request that waited for an in-flight capture gets its
+        # result instead of starting another one.
+        async with preview_lock:
+            if time.monotonic() - last_preview["ts"] > 1.0:
+                try:
+                    data, captured_at = await run_in_threadpool(service.preview_image)
+                except CaptureError as exc:
+                    return JSONResponse({"error": str(exc)}, status_code=502)
+                last_preview.update(
+                    {"ts": time.monotonic(), "data": data, "captured_at": captured_at}
+                )
+            data = last_preview["data"]
+            captured_at = last_preview["captured_at"]
+        return Response(
+            content=data,
+            media_type="image/jpeg",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Captured-At": captured_at,
+            },
+        )
+
     async def capture_now(_request: Request) -> Response:
         try:
             frame = await run_in_threadpool(service.capture_image)
@@ -266,6 +389,7 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             Route("/icon.png", apple_touch_icon, methods=["GET"]),
             Route("/api/frames/{frame_id}/delete", delete_frame, methods=["POST"]),
             Route("/api/capture", capture_now, methods=["POST"]),
+            Route("/api/preview.jpg", preview, methods=["GET"]),
         ]
     )
     return app

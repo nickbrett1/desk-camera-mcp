@@ -103,6 +103,25 @@ class DeskCameraService:
             pass
         return frame
 
+    def preview_image(self) -> tuple[bytes, str]:
+        """Capture a preview frame without storing it (the gallery live view).
+
+        Returns ``(jpeg_bytes, captured_at)``. Uses the same capture lock and
+        validation as a real capture, but writes to a scratch file outside the
+        frames directory and never touches the database.
+        """
+        dest = self.config.data_dir / "preview.jpg"
+        capture_to_file(
+            dest,
+            imagesnap=self.config.imagesnap,
+            device=self.config.device,
+            timeout=self.config.capture_timeout,
+            launcher=self.launcher,
+            request_path=self.config.capture_request,
+        )
+        data = dest.read_bytes()
+        return data, format_utc(datetime.now(UTC))
+
     # -- reads ----------------------------------------------------------
 
     def latest_image(self) -> dict[str, Any] | None:

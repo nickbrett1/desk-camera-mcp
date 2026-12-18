@@ -162,6 +162,24 @@ def test_gallery_capture_button_and_api_capture(app_service):
         assert len(app_service.list_images()) == 2
 
 
+def test_live_preview_endpoint_does_not_store(app_service):
+    app = create_http_app(app_service)
+    app_service.capture_image(label="one")
+    with TestClient(app) as client:
+        page = client.get("/").text
+        assert 'id="live"' in page
+        assert 'class="when" datetime=' in page
+
+        r = client.get("/api/preview.jpg")
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "image/jpeg"
+        assert r.content.startswith(b"\xff\xd8\xff")
+        assert r.headers["x-captured-at"].endswith("+00:00")
+        # A preview is never recorded as a frame.
+        assert len(app_service.list_images()) == 1
+        assert len(list((app_service.config.data_dir / "frames").glob("*.jpg"))) == 1
+
+
 def test_apple_touch_icon_and_favicon(app_service):
     app = create_http_app(app_service)
     with TestClient(app) as client:
