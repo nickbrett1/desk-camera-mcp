@@ -15,29 +15,33 @@ git diff --name-only HEAD
 
 Then map each changed source file to its corresponding test file:
 
-| Source file      | Test file             |
-| ---------------- | --------------------- |
-| `src/browser.ts` | `src/browser.test.ts` |
-| `src/index.ts`   | `src/index.test.ts`   |
+| Source file                        | Test file                  |
+| ---------------------------------- | -------------------------- |
+| `src/desk_camera_mcp/store.py`     | `tests/test_store.py`      |
+| `src/desk_camera_mcp/capture.py`   | `tests/test_capture.py`    |
+| `src/desk_camera_mcp/server.py`    | `tests/test_server.py`     |
 
-### Running focused tests with Vitest
+### Running focused tests with pytest
 
-Pass the test file(s) directly to Vitest to limit the run:
+Pass the test file(s) directly to pytest to limit the run:
 
 ```bash
 # Single test file
-npx vitest run src/browser.test.ts
+pytest tests/test_store.py
 
 # Multiple test files
-npx vitest run src/browser.test.ts src/index.test.ts
-
-# With coverage for the specific files only
-npx vitest run --coverage src/browser.test.ts
+pytest tests/test_store.py tests/test_server.py
 ```
 
 ### Full suite
 
-Only run the full suite (`npm test`) when:
+Only run the full suite (`pytest -q`) when:
 
 - You have changed shared utilities used by many tests, or
 - You are doing a final pre-commit validation of a large change set.
+
+### No camera in CI
+
+The test suite runs in a Linux container with no camera. Tests that need
+`imagesnap` must skip when it is not on PATH, and everything else must run
+against a faked/monkeypatched capture layer.
