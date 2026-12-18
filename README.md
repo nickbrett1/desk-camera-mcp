@@ -104,8 +104,11 @@ capture layer and the real-image snap test skips when `imagesnap` is absent.
 
 ## Deploying
 
-See [`deploy/README.md`](deploy/README.md) for the LaunchAgent plist and the
-MCPHub steps. The plist lives at `deploy/com.nick.desk-camera-mcp.plist`.
+See [`deploy/README.md`](deploy/README.md) for the LaunchAgent plists and the
+MCPHub steps. There are two: `deploy/com.nick.desk-camera-mcp.plist` (the
+server, via fetch-launch) and `deploy/com.nick.desk-camera-capture.plist` (the
+on-demand capture helper that launchd starts so TCC sees imagesnap as the job's
+process).
 
 ## Release payload
 

@@ -17,8 +17,9 @@ it into `releases/<version>/`, flips `current`, and execs
 dir="$HOME/.local/share/desk-camera-mcp"; mkdir -p "$dir"
 curl -fsSL https://github.com/nickbrett1/desk-camera-mcp/releases/latest/download/fetch-launch.sh \
   -o "$dir/fetch-launch.sh" && chmod +x "$dir/fetch-launch.sh"
-cp deploy/com.nick.desk-camera-mcp.plist ~/Library/LaunchAgents/
-plutil -lint ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist
+cp deploy/com.nick.desk-camera-mcp.plist deploy/com.nick.desk-camera-capture.plist ~/Library/LaunchAgents/
+plutil -lint ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist ~/Library/LaunchAgents/com.nick.desk-camera-capture.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-capture.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist
 ```
 
