@@ -5,8 +5,16 @@
 
   TCC attributes camera access to the process launchd started. The server's
   main process is python, so an imagesnap child of python is denied and hangs.
-  This job is `sh -c 'exec imagesnap …'` — the shell exec replaces itself, so
-  imagesnap IS the job's process and inherits the grant.
+  This job is `sh -c 'exec …'` — the shell exec replaces itself, so the capture
+  binary IS the job's process and inherits the grant.
+
+  DESK_CAMERA_IMAGESNAP points at the 4K helper `deskcam-capture` (built from
+  swift/deskcam_capture.swift, installed at
+  ~/.local/share/desk-camera/bin/deskcam-capture). It is CLI-compatible with
+  imagesnap and selects the camera's 3840x2160 format. TCC keys on the binary
+  path + code requirement (adhoc cdhash), so rebuilding it in place needs the
+  Camera toggle in System Settings → Privacy & Security → Camera re-applied.
+  The 180° rotation happens afterwards in the server (jpegtran), not here.
 
   No RunAtLoad / KeepAlive: the server triggers it per capture with
   `launchctl kickstart -k gui/<uid>/com.nick.desk-camera-capture` after writing
@@ -31,7 +39,7 @@
     <key>DESK_CAMERA_DEVICE</key>
     <string>UVC Camera</string>
     <key>DESK_CAMERA_IMAGESNAP</key>
-    <string>/opt/homebrew/bin/imagesnap</string>
+    <string>/Users/nick/.local/share/desk-camera/bin/deskcam-capture</string>
     <key>DESK_CAMERA_CAPTURE_REQUEST</key>
     <string>/Users/nick/.local/share/desk-camera/.capture-request</string>
   </dict>

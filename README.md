@@ -12,8 +12,10 @@ past images.
   control.
 - **Registered in MCPHub** (on ryzen, `ryzen:8781`) as **`desk-camera`** in the
   **`dev`** group.
-- **Capture**: shells out to `imagesnap` (`/opt/homebrew/bin/imagesnap`),
-  `-d "UVC Camera" -w 1`, 90 s timeout, one in-process capture lock.
+- **Capture**: shells out to the capture helper (`imagesnap`-compatible;
+  on the Mac Studio the 4K `deskcam-capture` built from
+  `swift/deskcam_capture.swift`), `-d "UVC Camera" -w 1`, 90 s timeout, one
+  in-process capture lock, then rotates 180° losslessly with `jpegtran`.
 - **Store**: SQLite + JPEG files under `~/.local/share/desk-camera/`, newest
   2000 frames kept (count-only retention).
 
@@ -41,9 +43,12 @@ past images.
 |-------|---------|
 | `GET /healthz` | `{"status":"ok"}` |
 | `GET /stats` | frame count, total bytes, oldest/newest `captured_at`, retention cap, uptime — drives a Homepage `customapi` widget |
-| `GET /` | viewer gallery (newest first, thumbnails, label/note, delete button) |
+| `GET /` | viewer gallery (newest first, thumbnails, label/note, delete button, Capture now with live view) |
 | `GET /frames/<id>.jpg` | the JPEG |
 | `POST /api/frames/<id>/delete` | delete row + file |
+| `POST /api/capture` | capture a frame now (same path as `capture_image`); frame is stored |
+| `GET /api/preview.jpg` | live-view frame: not stored, `no-store`, `X-Captured-At` header |
+| `GET /apple-touch-icon.png`, `/icon.png` | generated app icon |
 | `/mcp` | MCP streamable-http endpoint |
 
 ## Configuration
@@ -56,7 +61,8 @@ past images.
 | `DESK_CAMERA_HOST` | `100.77.144.14` | bind address (tailnet IP only) |
 | `DESK_CAMERA_PORT` | `8012` | |
 | `DESK_CAMERA_DATA_DIR` | `~/.local/share/desk-camera` | sqlite + frames |
-| `DESK_CAMERA_IMAGESNAP` | `/opt/homebrew/bin/imagesnap` | absolute path |
+| `DESK_CAMERA_IMAGESNAP` | `/opt/homebrew/bin/imagesnap` | absolute path (the Mac uses the 4K `deskcam-capture` helper) |
+| `DESK_CAMERA_JPEGTRAN` | `/opt/homebrew/bin/jpegtran` | lossless 180° rotation of each capture (`jpeg-turbo`) |
 | `DESK_CAMERA_CAPTURE_TIMEOUT` | `90` | seconds (a cold-wake capture takes 36–45 s) |
 | `DESK_CAMERA_CAPTURE_LAUNCHER` | `auto` | `auto` → `launchctl` on macOS, `direct` elsewhere (see below) |
 
@@ -75,6 +81,16 @@ The `auto` default selects this on `darwin` and a plain subprocess elsewhere
 (Linux / unit tests). The grant is not tied to the python/binary path, so it
 survives both the LaunchAgent's `kill -9` respawn and a fetch-launch payload
 swap.
+
+### Rotation and resolution
+
+The camera is mounted upside down, so every capture is rotated 180° in place
+with `jpegtran -rotate 180 -copy all` (lossless DCT rotation; `DESK_CAMERA_JPEGTRAN`).
+The `deskcam-capture` helper (`swift/deskcam_capture.swift`) replaces stock
+`imagesnap` on the Mac to select the camera's 3840x2160 format; imagesnap 0.3.1
+has no resolution option and always grabs 1920x1080. See `deploy/README.md` for
+the build and the TCC caveat (the grant is keyed on the binary's path + adhoc
+cdhash).
 
 ### Two directories, on purpose
 

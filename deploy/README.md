@@ -23,6 +23,13 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-cap
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist
 ```
 
+Then build the 4K capture helper (once; see "Capture and TCC" below):
+
+```bash
+mkdir -p ~/.local/share/desk-camera/bin
+swiftc -O -o ~/.local/share/desk-camera/bin/deskcam-capture swift/deskcam_capture.swift
+```
+
 Before the first release exists, point `ProgramArguments` at the venv python
 instead (`/Users/nick/.local/share/desk-camera/venv/bin/python -m desk_camera_mcp`)
 with the venv built from a clone of the repo.
@@ -40,11 +47,33 @@ launchctl kickstart -k gui/$(id -u)/com.nick.desk-camera-mcp   # or kill -9 → 
 ### Capture and TCC
 
 TCC attributes camera access to the process **launchd started**. The server's
-main process is python, so a plain `imagesnap` subprocess of python is denied
-and hangs. On macOS the capture layer therefore submits each capture as a
-launchd job (`DESK_CAMERA_CAPTURE_LAUNCHER=auto` → `launchctl submit`) — an
-`imagesnap` launchd starts directly inherits the grant and works. The grant is
-not tied to the payload path, so it survives a fetch-launch version swap.
+main process is python, so a plain capture subprocess of python is denied and
+hangs. On macOS the capture layer therefore submits each capture to the
+`com.nick.desk-camera-capture` helper LaunchAgent
+(`DESK_CAMERA_CAPTURE_LAUNCHER=auto` → `launchctl kickstart -k`), whose job is
+`sh -c 'exec "$DESK_CAMERA_IMAGESNAP" -d "$DESK_CAMERA_DEVICE" -w 1 <request>'`.
+The shell `exec` replaces itself, so the capture binary is the job's process and
+inherits the grant. The grant is not tied to the payload path, so it survives a
+fetch-launch version swap.
+
+`DESK_CAMERA_IMAGESNAP` points at the 4K helper, not `imagesnap`:
+
+- `deskcam-capture` is built from `swift/deskcam_capture.swift`:
+  `swiftc -O -o ~/.local/share/desk-camera/bin/deskcam-capture swift/deskcam_capture.swift`.
+- It is CLI-compatible with the subset of imagesnap we call (`-d`, `-w`, dest)
+  and selects the camera's largest format up to 3840x2160 (the stock imagesnap
+  0.3.1 has no resolution option and always grabs 1920x1080).
+- TCC keys on the **binary path + code requirement** (the binary is adhoc-signed,
+  so the requirement is its cdhash). Rebuilding it in place changes the cdhash:
+  after a rebuild, toggle **deskcam-capture** off/on in System Settings →
+  Privacy & Security → Camera (or remove and re-add it) before capturing again.
+  Signing with a stable Developer ID / Apple Development identity would avoid
+  this, but the login keychain is locked over ssh.
+- The 180° rotation is applied afterwards by the server with
+  `jpegtran -rotate 180 -copy all` (lossless; rebuilds don't affect TCC).
+
+The pre-4K setup (plain `/opt/homebrew/bin/imagesnap`) still works at 1080p if
+you point `DESK_CAMERA_IMAGESNAP` back at it and re-bootstrap the helper.
 
 ## MCPHub (on ryzen)
 

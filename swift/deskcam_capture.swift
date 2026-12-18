@@ -63,7 +63,7 @@ while i < args.count {
 }
 
 final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
-    var done = DispatchSemaphore(value: 0)
+    var completed = false
     var data: Data?
     var error: Error?
 
@@ -76,7 +76,7 @@ final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
         } else {
             self.data = photo.fileDataRepresentation()
         }
-        done.signal()
+        completed = true
     }
 }
 
@@ -114,6 +114,7 @@ guard let format = bestFormat else {
 
 let session = AVCaptureSession()
 session.beginConfiguration()
+session.sessionPreset = .photo
 do {
     let input = try AVCaptureDeviceInput(device: device)
     guard session.canAddInput(input) else {
@@ -126,7 +127,19 @@ do {
     }
     session.addOutput(output)
     session.commitConfiguration()
+} catch {
+    fail("deskcam-capture: setup error: \(error)")
+}
 
+let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+note("deskcam-capture: \(deviceName) \(dims.width)x\(dims.height)")
+
+session.startRunning()
+
+// Switch the device to the chosen format once the session is running. Setting
+// activeFormat moves the session to input-priority so .photo preset does not
+// override it. Changing format before startRunning stalls photo capture.
+do {
     try device.lockForConfiguration()
     device.activeFormat = format
     if let range = format.videoSupportedFrameRateRanges.max(by: {
@@ -138,13 +151,10 @@ do {
     }
     device.unlockForConfiguration()
 } catch {
-    fail("deskcam-capture: setup error: \(error)")
+    session.stopRunning()
+    fail("deskcam-capture: format error: \(error)")
 }
 
-let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-note("deskcam-capture: \(deviceName) \(dims.width)x\(dims.height)")
-
-session.startRunning()
 Thread.sleep(forTimeInterval: warmup)
 
 let delegate = PhotoDelegate()
@@ -162,10 +172,16 @@ settings.flashMode = .off
 
 photoOutput.capturePhoto(with: settings, delegate: delegate)
 
-let waitResult = delegate.done.wait(timeout: .now() + 20)
+// Pump the main run loop while waiting — AVCapturePhotoOutput delivers its
+// delegate callback on the main run loop, so blocking on a semaphore here
+// would never see it (same wait loop imagesnap uses).
+let deadline = Date().addingTimeInterval(120)
+while !delegate.completed && Date() < deadline {
+    RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.1))
+}
 session.stopRunning()
 
-guard waitResult == .success else {
+guard delegate.completed else {
     fail("deskcam-capture: timed out waiting for the photo")
 }
 if let error = delegate.error {
