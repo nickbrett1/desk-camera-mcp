@@ -143,6 +143,19 @@ def test_gallery_page_and_delete(app_service):
         assert client.get(f"/frames/{frame['id']}.jpg").status_code == 404
 
 
+def test_apple_touch_icon_and_favicon(app_service):
+    app = create_http_app(app_service)
+    with TestClient(app) as client:
+        for path in ("/apple-touch-icon.png", "/icon.png"):
+            r = client.get(path)
+            assert r.status_code == 200
+            assert r.headers["content-type"] == "image/png"
+            assert r.content.startswith(b"\x89PNG\r\n\x1a\n")
+            # IHDR width/height both 180
+            assert r.content[16:24] == (180).to_bytes(4, "big") * 2
+        assert 'rel="apple-touch-icon"' in client.get("/").text
+
+
 def test_mcp_endpoint_available_over_http(app_service):
     """The /mcp streamable-http endpoint is mounted on the same app."""
     app = create_http_app(app_service)

@@ -6,6 +6,7 @@ HTTP routes on the same listener as ``/mcp``:
 * ``GET /stats``   — frame count, bytes, oldest/newest, retention cap, uptime
 * ``GET /``        — viewer gallery (newest first, thumbnails, delete button)
 * ``GET /frames/{id}.jpg`` — the JPEG itself
+* ``GET /apple-touch-icon.png``, ``GET /icon.png`` — the app icon (iOS + favicon)
 * ``POST /api/frames/{id}/delete`` — delete row + file (used by the gallery)
 """
 
@@ -22,6 +23,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from .icon import render_png
 from .service import DeskCameraService
 
 
@@ -153,6 +155,11 @@ def _gallery_html(service: DeskCameraService) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#2b2f6b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Desk Camera">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="180x180" href="/icon.png">
 <title>desk-camera</title>
 <style>
   body {{ font-family: system-ui, sans-serif; margin: 1.5rem; background: #111; color: #eee; }}
@@ -209,6 +216,9 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             return JSONResponse({"error": "file missing"}, status_code=404)
         return Response(content=data, media_type="image/jpeg")
 
+    async def apple_touch_icon(_request: Request) -> Response:
+        return Response(content=render_png(180), media_type="image/png")
+
     async def delete_frame(_request: Request) -> Response:
         frame_id = _request.path_params["frame_id"]
         deleted = service.delete_image(frame_id)
@@ -224,6 +234,8 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             Route("/healthz", healthz, methods=["GET"]),
             Route("/stats", stats, methods=["GET"]),
             Route("/frames/{frame_id}.jpg", frame_file, methods=["GET"]),
+            Route("/apple-touch-icon.png", apple_touch_icon, methods=["GET"]),
+            Route("/icon.png", apple_touch_icon, methods=["GET"]),
             Route("/api/frames/{frame_id}/delete", delete_frame, methods=["POST"]),
         ]
     )
