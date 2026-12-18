@@ -143,6 +143,25 @@ def test_gallery_page_and_delete(app_service):
         assert client.get(f"/frames/{frame['id']}.jpg").status_code == 404
 
 
+def test_gallery_capture_button_and_api_capture(app_service):
+    app = create_http_app(app_service)
+    with TestClient(app) as client:
+        assert "id=\"capture\"" in client.get("/").text
+        assert "/api/capture" in client.get("/").text
+
+        r = client.post("/api/capture")
+        assert r.status_code == 200
+        frame = r.json()
+        assert frame["width"] > 0 and Path(frame["path"]).exists()
+        assert app_service.get_image(frame["id"]) is not None
+        assert frame["id"] in client.get("/").text
+
+        # HTML clients get redirected back to the gallery.
+        r = client.post("/api/capture", headers={"accept": "text/html"}, follow_redirects=False)
+        assert r.status_code == 303
+        assert len(app_service.list_images()) == 2
+
+
 def test_apple_touch_icon_and_favicon(app_service):
     app = create_http_app(app_service)
     with TestClient(app) as client:

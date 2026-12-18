@@ -8,6 +8,7 @@ HTTP routes on the same listener as ``/mcp``:
 * ``GET /frames/{id}.jpg`` — the JPEG itself
 * ``GET /apple-touch-icon.png``, ``GET /icon.png`` — the app icon (iOS + favicon)
 * ``POST /api/frames/{id}/delete`` — delete row + file (used by the gallery)
+* ``POST /api/capture`` — capture a new frame now (the gallery's Capture button)
 """
 
 from __future__ import annotations
@@ -19,10 +20,12 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.types import CallToolResult, ImageContent, TextContent
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 
+from .capture import CaptureError
 from .icon import render_png
 from .service import DeskCameraService
 
@@ -163,7 +166,10 @@ def _gallery_html(service: DeskCameraService) -> str:
 <title>desk-camera</title>
 <style>
   body {{ font-family: system-ui, sans-serif; margin: 1.5rem; background: #111; color: #eee; }}
-  h1 {{ margin: 0 0 1rem; font-size: 1.3rem; }}
+  .top {{ display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }}
+  h1 {{ margin: 0; font-size: 1.3rem; }}
+  .capture {{ background: #1f7a6f; color: #fff; border: 0; padding: 0.5rem 1rem; border-radius: 6px; font-size: 0.9rem; cursor: pointer; }}
+  .capture[disabled] {{ opacity: 0.6; cursor: wait; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1rem; }}
   .card {{ background: #1c1c1c; border-radius: 8px; overflow: hidden; }}
   .card img {{ width: 100%; height: 180px; object-fit: cover; display: block; background: #000; }}
@@ -177,10 +183,23 @@ def _gallery_html(service: DeskCameraService) -> str:
 </style>
 </head>
 <body>
+<div class="top">
 <h1>desk-camera <span id="count">{len(frames)}</span> frames</h1>
+<button id="capture" class="capture" onclick="shoot()">Capture now</button>
+</div>
 <div class="grid">{body}
 </div>
 <script>
+async function shoot() {{
+  const b = document.getElementById('capture');
+  b.disabled = true; b.textContent = 'Capturing…';
+  try {{
+    const r = await fetch('/api/capture', {{method: 'POST'}});
+    if (r.ok) {{ location.reload(); return; }}
+    alert('capture failed: ' + r.status);
+  }} catch (e) {{ alert('capture failed: ' + e); }}
+  b.disabled = false; b.textContent = 'Capture now';
+}}
 async function del(id) {{
   if (!confirm('Delete ' + id + '?')) return;
   const r = await fetch('/api/frames/' + encodeURIComponent(id) + '/delete', {{method: 'POST'}});
@@ -216,6 +235,15 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             return JSONResponse({"error": "file missing"}, status_code=404)
         return Response(content=data, media_type="image/jpeg")
 
+    async def capture_now(_request: Request) -> Response:
+        try:
+            frame = await run_in_threadpool(service.capture_image)
+        except CaptureError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if _wants_html(_request):
+            return RedirectResponse("/", status_code=303)
+        return JSONResponse(frame)
+
     async def apple_touch_icon(_request: Request) -> Response:
         return Response(content=render_png(180), media_type="image/png")
 
@@ -237,6 +265,7 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             Route("/apple-touch-icon.png", apple_touch_icon, methods=["GET"]),
             Route("/icon.png", apple_touch_icon, methods=["GET"]),
             Route("/api/frames/{frame_id}/delete", delete_frame, methods=["POST"]),
+            Route("/api/capture", capture_now, methods=["POST"]),
         ]
     )
     return app
