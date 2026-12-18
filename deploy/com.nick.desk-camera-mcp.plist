@@ -8,10 +8,17 @@
 
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist
 
-  ProgramArguments[0] MUST be the absolute venv python: launchd does not run a
-  login shell, and `#!/usr/bin/env python3` would resolve against launchd's
-  minimal PATH (the launchd PATH trap). PATH below includes /opt/homebrew/bin
-  so the imagesnap subprocess resolves there too.
+  ProgramArguments[0] is the fetch-launch launcher (absolute path): on every
+  start it installs the newest GitHub Release payload into
+  ~/.local/share/desk-camera-mcp and execs current/bin/desk-camera-mcp. The
+  launcher's cold-start copy must already exist at that path (see
+  deploy/README.md).
+
+  Before the first release exists, point ProgramArguments at the venv python
+  instead: /Users/nick/.local/share/desk-camera/venv/bin/python -m desk_camera_mcp
+  (absolute path — launchd does not run a login shell, the launchd PATH trap).
+
+  PATH includes /opt/homebrew/bin so python3 / imagesnap resolve there.
 -->
 <plist version="1.0">
 <dict>
@@ -20,9 +27,7 @@
 
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/nick/.local/share/desk-camera/venv/bin/python</string>
-    <string>-m</string>
-    <string>desk_camera_mcp</string>
+    <string>/Users/nick/.local/share/desk-camera-mcp/fetch-launch.sh</string>
   </array>
 
   <key>WorkingDirectory</key>

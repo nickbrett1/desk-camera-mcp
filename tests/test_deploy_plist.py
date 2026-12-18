@@ -20,11 +20,12 @@ def test_plist_is_valid_and_labelled():
     assert data["KeepAlive"] is True
 
 
-def test_argv0_is_absolute_python_not_a_shim():
+def test_argv0_is_an_absolute_path():
+    # The launcher is the fetch-launch script (absolute path); the venv-python
+    # variant is documented in deploy/README.md. Either way: never bare.
     args = _load()["ProgramArguments"]
     assert args[0].startswith("/")
-    assert args[0].endswith("/python")
-    assert args[1:3] == ["-m", "desk_camera_mcp"]
+    assert args[0].endswith(("fetch-launch.sh", "/python"))
 
 
 def test_path_includes_homebrew_and_logs_are_in_data_dir():

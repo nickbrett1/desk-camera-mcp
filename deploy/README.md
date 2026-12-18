@@ -1,46 +1,58 @@
 # Deploying on the Mac Studio
 
-Phase 2 and Phase 3 are host-side steps (owner, not the devcontainer).
+The host-side steps (done by the owner, not the devcontainer).
 
-## 1. venv + install (Phase 1/2)
+## Deployed shape (current)
+
+The LaunchAgent runs `~/.local/share/desk-camera-mcp/fetch-launch.sh`, which
+on every start fetches the newest GitHub Release, verifies its sha256, unpacks
+it into `releases/<version>/`, flips `current`, and execs
+`current/bin/desk-camera-mcp`. Data lives in `~/.local/share/desk-camera/`
+(`desk-camera.db`, `frames/`, `stdout.log`, `stderr.log`, and the optional
+`venv/`).
+
+### First install (cold start)
 
 ```bash
-python3 -m venv ~/.local/share/desk-camera/venv
-~/.local/share/desk-camera/venv/bin/pip install --upgrade pip
-~/.local/share/desk-camera/venv/bin/pip install -e ".[dev]"   # or the release payload
-mkdir -p ~/.local/share/desk-camera
-```
-
-## 2. LaunchAgent (Phase 2)
-
-```bash
+dir="$HOME/.local/share/desk-camera-mcp"; mkdir -p "$dir"
+curl -fsSL https://github.com/nickbrett1/desk-camera-mcp/releases/latest/download/fetch-launch.sh \
+  -o "$dir/fetch-launch.sh" && chmod +x "$dir/fetch-launch.sh"
 cp deploy/com.nick.desk-camera-mcp.plist ~/Library/LaunchAgents/
 plutil -lint ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist
 ```
 
-Gate checks (over the tailnet):
+Before the first release exists, point `ProgramArguments` at the venv python
+instead (`/Users/nick/.local/share/desk-camera/venv/bin/python -m desk_camera_mcp`)
+with the venv built from a clone of the repo.
+
+### Gate checks
 
 ```bash
 curl -sS http://100.77.144.14:8012/healthz
 curl -sS http://100.77.144.14:8012/stats
-lsof -nP -iTCP:8012 -sTCP:LISTEN        # one socket, on 100.77.144.14 only
-kill -9 $(pgrep -f 'desk_camera_mcp')   # KeepAlive respawns it
+curl -sS http://100.77.144.14:8012/            # viewer gallery
+lsof -nP -iTCP:8012 -sTCP:LISTEN              # one socket, 100.77.144.14 only
+launchctl kickstart -k gui/$(id -u)/com.nick.desk-camera-mcp   # or kill -9 → respawn
 ```
 
-## 3. Auto-update (Phase 4)
+### Capture and TCC
 
-Once a GitHub Release exists, the LaunchAgent can run the fetch-launch
-launcher instead of the venv python: set `ProgramArguments` to
-`/Users/nick/.local/share/desk-camera-mcp/fetch-launch.sh` (cold-start snippet
-in `LAUNCHING.md`). The launcher fetches the newest release, verifies the
-sha256, unpacks it under `$DEPLOY_DIR`, flips `current`, and execs
-`current/bin/desk-camera-mcp`. Re-confirm a capture still works after the swap
-(the TCC grant is inherited by the launchd child and is not tied to the binary
-path).
+TCC attributes camera access to the process **launchd started**. The server's
+main process is python, so a plain `imagesnap` subprocess of python is denied
+and hangs. On macOS the capture layer therefore submits each capture as a
+launchd job (`DESK_CAMERA_CAPTURE_LAUNCHER=auto` → `launchctl submit`) — an
+`imagesnap` launchd starts directly inherits the grant and works. The grant is
+not tied to the payload path, so it survives a fetch-launch version swap.
 
-## 4. MCPHub (Phase 3, on ryzen)
+## MCPHub (on ryzen)
 
-See `AGENTS.md` §Phase 3: register `desk-camera` as streamable-http at
-`http://100.77.144.14:8012/mcp` (tailnet IP, never `mac-studio`), add it to the
-`dev` group only, never `core`, and back up the groups table first.
+`desk-camera` is registered as streamable-http at
+`http://100.77.144.14:8012/mcp` (tailnet IP, never `mac-studio`) and added to
+the **`dev`** group only. `core` is never touched. Back up the groups table
+before editing (`docker exec mcphub-postgres pg_dump -U mcphub -d mcphub -t groups`).
+
+## Homepage
+
+The Homepage tile "Desk Camera" (Home group) links to the gallery and uses a
+`customapi` widget against `http://100.77.144.14:8012/stats`.

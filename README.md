@@ -58,6 +58,23 @@ past images.
 | `DESK_CAMERA_DATA_DIR` | `~/.local/share/desk-camera` | sqlite + frames |
 | `DESK_CAMERA_IMAGESNAP` | `/opt/homebrew/bin/imagesnap` | absolute path |
 | `DESK_CAMERA_CAPTURE_TIMEOUT` | `90` | seconds (a cold-wake capture takes 36–45 s) |
+| `DESK_CAMERA_CAPTURE_LAUNCHER` | `auto` | `auto` → `launchctl` on macOS, `direct` elsewhere (see below) |
+
+### Capture on macOS: launchd must own the imagesnap process
+
+macOS TCC attributes camera access to the process **launchd started**. The
+LaunchAgent's own process is python, so an `imagesnap` spawned as a python
+child is denied and *hangs* (no prompt can be shown) — measured on the Mac
+Studio 2026-12-18. An `imagesnap` started directly by launchd, or submitted
+with `launchctl submit -l <label> -- imagesnap …`, inherits the grant and
+works, as does a shell wrapper that `exec`s it.
+
+So on macOS the capture layer runs each capture as a short-lived launchd job
+(`launchctl submit`), waits for its `LastExitStatus`, and validates the JPEG.
+The `auto` default selects this on `darwin` and a plain subprocess elsewhere
+(Linux / unit tests). The grant is not tied to the python/binary path, so it
+survives both the LaunchAgent's `kill -9` respawn and a fetch-launch payload
+swap.
 
 ### Two directories, on purpose
 
