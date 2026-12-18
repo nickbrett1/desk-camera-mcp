@@ -170,6 +170,9 @@ def test_live_preview_endpoint_does_not_store(app_service):
         page = client.get("/").text
         assert 'id="live"' in page
         assert 'class="when" datetime=' in page
+        assert 'data-captured-at="' in page
+        assert "function groupDays()" in page
+        assert 'id="frames"' in page
 
         r = client.get("/api/preview.jpg")
         assert r.status_code == 200

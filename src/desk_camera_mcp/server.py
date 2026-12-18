@@ -143,7 +143,7 @@ def _gallery_html(service: DeskCameraService) -> str:
         dims = f"{frame['width']}×{frame['height']}"
         cards.append(
             f"""
-      <div class="card frame">
+      <div class="card frame" data-captured-at="{captured}">
         <a href="/frames/{fid}.jpg" target="_blank">
           <img src="/frames/{fid}.jpg" alt="{label or fid}" loading="lazy">
         </a>
@@ -184,6 +184,10 @@ def _gallery_html(service: DeskCameraService) -> str:
   .live-stage {{ background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }}
   .live-stage img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }}
+  .day {{ margin-bottom: 20px; }}
+  .day-head {{ display: flex; align-items: center; gap: 8px; margin: 18px 0 8px; }}
+  .day-head .section-title {{ margin: 0; }}
+  #frames > p {{ margin: 0; }}
   .frame {{ overflow: hidden; }}
   .frame > a {{ display: block; }}
   .frame img {{ width: 100%; height: 180px; object-fit: cover; display: block; background: var(--bg-sunken); }}
@@ -214,7 +218,7 @@ def _gallery_html(service: DeskCameraService) -> str:
     <img id="live" alt="Live view of the desk">
   </div>
 </div>
-<div class="grid">{body}
+<div id="frames">{body}
 </div>
 <script>
 function fmtLocal(iso) {{
@@ -244,6 +248,62 @@ function renderTimes() {{
     t.title = iso + ' (UTC)';
   }});
 }}
+function localDayKey(iso) {{
+  const d = new Date(iso);
+  if (isNaN(d)) return 'unknown';
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}}
+function fmtDay(iso) {{
+  const d = new Date(iso);
+  if (isNaN(d)) return iso || '';
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return 'Today';
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString(undefined, {{
+    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
+  }});
+}}
+function groupDays() {{
+  const wrap = document.getElementById('frames');
+  if (!wrap) return;
+  const cards = Array.from(wrap.querySelectorAll('.card.frame'));
+  if (!cards.length) return;
+  const sections = [];
+  let currentKey = null;
+  let currentGrid = null;
+  cards.forEach(card => {{
+    const iso = card.getAttribute('data-captured-at') || '';
+    const key = localDayKey(iso);
+    if (key !== currentKey) {{
+      currentKey = key;
+      const section = document.createElement('section');
+      section.className = 'day';
+      const head = document.createElement('div');
+      head.className = 'day-head';
+      const title = document.createElement('h2');
+      title.className = 'section-title';
+      title.textContent = fmtDay(iso);
+      title.title = key;
+      const count = document.createElement('span');
+      count.className = 'pill';
+      head.appendChild(title);
+      head.appendChild(count);
+      currentGrid = document.createElement('div');
+      currentGrid.className = 'grid';
+      section.appendChild(head);
+      section.appendChild(currentGrid);
+      sections.push({{section, count, cards: []}});
+    }}
+    sections[sections.length - 1].cards.push(card);
+    currentGrid.appendChild(card);
+  }});
+  sections.forEach(s => {{
+    s.count.textContent = String(s.cards.length);
+    wrap.appendChild(s.section);
+  }});
+}}
+groupDays();
 renderTimes();
 setInterval(renderTimes, 30000);
 
