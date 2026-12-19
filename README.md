@@ -43,7 +43,7 @@ past images.
 |-------|---------|
 | `GET /healthz` | `{"status":"ok"}` |
 | `GET /stats` | frame count, total bytes, oldest/newest `captured_at`, retention cap, uptime — drives a Homepage `customapi` widget |
-| `GET /` | viewer gallery (grouped into collapsible local-day folders, newest first, thumbnails, label/note, delete button, Capture now with live view) |
+| `GET /` | viewer gallery (grouped into collapsible local-day folders, newest first, thumbnails, label/note, delete button, Capture now with live view and an Expand button for full-screen) |
 | `GET /frames/<id>.jpg` | the JPEG |
 | `GET /theme.css` | the house design-language theme (`@nb/theme`, lifted verbatim from `ui-registry`) |
 | `POST /api/frames/<id>/delete` | delete row + file |

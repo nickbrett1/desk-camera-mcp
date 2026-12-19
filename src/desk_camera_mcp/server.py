@@ -189,6 +189,13 @@ def _gallery_html(service: DeskCameraService) -> str:
   .live-dot.paused {{ background: var(--neutral); }}
   .live-status {{ flex: 1; min-width: 0; }}
   .live-stage {{ background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }}
+  /* Expanded (CSS fallback when the Fullscreen API is unavailable, e.g. iOS Safari) */
+  .live.expanded {{ position: fixed; inset: 0; z-index: 1000; max-width: none; margin: 0; border-radius: 0; border: 0; background: var(--bg); display: flex; flex-direction: column; padding: calc(10px + var(--safe-top)) calc(10px + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(10px + var(--safe-left)); }}
+  .live.expanded .live-stage {{ flex: 1; aspect-ratio: auto; min-height: 0; }}
+  /* Native fullscreen */
+  .live:fullscreen {{ max-width: none; width: 100%; height: 100%; margin: 0; border-radius: 0; border: 0; background: var(--bg); display: flex; flex-direction: column; padding: calc(10px + var(--safe-top)) calc(10px + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(10px + var(--safe-left)); }}
+  .live:fullscreen .live-stage {{ flex: 1; aspect-ratio: auto; min-height: 0; }}
+  .live::backdrop {{ background: var(--bg); }}
   .live-stage img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }}
   .day {{ margin-bottom: 14px; }}
@@ -225,6 +232,7 @@ def _gallery_html(service: DeskCameraService) -> str:
     <span class="micro">Live view</span>
     <span id="live-status" class="live-status hint">starting…</span>
     <button id="live-toggle" class="btn" onclick="toggleLive()">Pause</button>
+    <button id="live-expand" class="btn" onclick="toggleExpand()">Expand</button>
   </div>
   <div class="live-stage">
     <img id="live" alt="Live view of the desk">
@@ -353,6 +361,34 @@ liveImg.onerror = () => {{
 document.addEventListener('visibilitychange', () => {{
   if (document.hidden) {{ if (liveOn) liveImg.src = ''; }}
   else if (liveOn) startLive();
+}});
+
+// Expand the live panel to fill the screen. Uses the Fullscreen API where
+// available (desktop, Android Chrome) and a fixed-inset CSS fallback elsewhere
+// (iOS Safari does not fullscreen arbitrary elements).
+const livePanel = document.querySelector('.live');
+const liveExpand = document.getElementById('live-expand');
+function isExpanded() {{
+  return document.fullscreenElement === livePanel || livePanel.classList.contains('expanded');
+}}
+function syncExpandLabel() {{
+  liveExpand.textContent = isExpanded() ? 'Collapse' : 'Expand';
+}}
+async function toggleExpand() {{
+  if (document.fullscreenElement) {{ await document.exitFullscreen(); return; }}
+  if (livePanel.classList.contains('expanded')) {{ livePanel.classList.remove('expanded'); syncExpandLabel(); return; }}
+  if (livePanel.requestFullscreen) {{
+    try {{ await livePanel.requestFullscreen(); syncExpandLabel(); return; }} catch (e) {{}}
+  }}
+  livePanel.classList.add('expanded');
+  syncExpandLabel();
+}}
+document.addEventListener('fullscreenchange', syncExpandLabel);
+document.addEventListener('keydown', e => {{
+  if (e.key === 'Escape' && livePanel.classList.contains('expanded')) {{
+    livePanel.classList.remove('expanded');
+    syncExpandLabel();
+  }}
 }});
 startLive();
 
