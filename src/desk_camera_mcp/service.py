@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,6 +18,12 @@ from .config import Config
 from .jpeg import jpeg_dimensions
 from .store import Store, new_id
 from .timeparse import format_utc, parse_since, parse_until
+
+# Serialises pause-around-capture across captures; the capture lock itself is
+# inside capture_to_file, so this cannot simply reuse it.
+_LIVE_PAUSE_LOCK = threading.Lock()
+LIVE_FRESH_SECONDS = 3.0
+LIVE_PAUSE_WAIT = 3.0
 
 MAX_LABEL_LEN = 200
 MAX_NOTE_LEN = 4000
@@ -51,6 +60,66 @@ class DeskCameraService:
         self.started_at = time.time()
         self.launcher = resolve_launcher(self.config.capture_launcher)
 
+    # -- live preview ---------------------------------------------------
+
+    def live_frame(self) -> tuple[bytes, str] | None:
+        """Newest JPEG from the persistent live helper, if it is running/fresh."""
+        path = self.config.live_file
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        if st.st_size == 0 or time.time() - st.st_mtime > LIVE_FRESH_SECONDS:
+            return None
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return None
+        if not data.startswith(b"\xff\xd8\xff"):
+            return None
+        captured = format_utc(datetime.fromtimestamp(st.st_mtime, UTC))
+        return data, captured
+
+    @contextmanager
+    def _live_paused(self) -> Iterator[None]:
+        """Ask the live helper to release the camera for the duration of a capture.
+
+        A no-op when the helper is not running (e.g. Linux tests, or the live
+        LaunchAgent is not installed).
+        """
+        if self.live_frame() is None:
+            yield
+            return
+        pause = self.config.live_pause
+        ack = self.config.live_paused
+        with _LIVE_PAUSE_LOCK:
+            already_paused = pause.exists() and ack.exists()
+            started = time.time()
+            try:
+                pause.parent.mkdir(parents=True, exist_ok=True)
+                pause.write_text(str(started))
+            except OSError:
+                yield
+                return
+            try:
+                if not already_paused:
+                    deadline = time.monotonic() + LIVE_PAUSE_WAIT
+                    while time.monotonic() < deadline:
+                        try:
+                            if float(ack.read_text().strip()) >= started - 0.05:
+                                break
+                        except (OSError, ValueError):
+                            pass
+                        time.sleep(0.05)
+                # let the helper's stopRunning release the device
+                time.sleep(0.2)
+                yield
+            finally:
+                try:
+                    pause.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     # -- capture --------------------------------------------------------
 
     def capture_image(
@@ -66,15 +135,16 @@ class DeskCameraService:
         tmp_path = final_path.with_name(f".tmp-{frame_id}.jpg")
 
         try:
-            capture_to_file(
-                tmp_path,
-                imagesnap=self.config.imagesnap,
-                device=self.config.device,
-                timeout=self.config.capture_timeout,
-                launcher=self.launcher,
-                request_path=self.config.capture_request,
-                jpegtran=self.config.jpegtran,
-            )
+            with self._live_paused():
+                capture_to_file(
+                    tmp_path,
+                    imagesnap=self.config.imagesnap,
+                    device=self.config.device,
+                    timeout=self.config.capture_timeout,
+                    launcher=self.launcher,
+                    request_path=self.config.capture_request,
+                    jpegtran=self.config.jpegtran,
+                )
             data = tmp_path.read_bytes()
             width, height = jpeg_dimensions(data)
             sha256 = hashlib.sha256(data).hexdigest()
@@ -113,15 +183,16 @@ class DeskCameraService:
         frames directory and never touches the database.
         """
         dest = self.config.data_dir / "preview.jpg"
-        capture_to_file(
-            dest,
-            imagesnap=self.config.imagesnap,
-            device=self.config.device,
-            timeout=self.config.capture_timeout,
-            launcher=self.launcher,
-            request_path=self.config.capture_request,
-            jpegtran=self.config.jpegtran,
-        )
+        with self._live_paused():
+            capture_to_file(
+                dest,
+                imagesnap=self.config.imagesnap,
+                device=self.config.device,
+                timeout=self.config.capture_timeout,
+                launcher=self.launcher,
+                request_path=self.config.capture_request,
+                jpegtran=self.config.jpegtran,
+            )
         data = dest.read_bytes()
         return data, format_utc(datetime.now(UTC))
 

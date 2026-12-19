@@ -185,6 +185,38 @@ def test_live_preview_endpoint_does_not_store(app_service):
         assert len(list((app_service.config.data_dir / "frames").rglob("*.jpg"))) == 1
 
 
+def test_preview_prefers_live_frame(app_service):
+    live = app_service.config.live_file
+    live.write_bytes(b"\xff\xd8\xffLIVE")
+    app = create_http_app(app_service)
+    with TestClient(app) as client:
+        page = client.get("/").text
+        assert "/api/live.mjpg" in page
+        r = client.get("/api/preview.jpg")
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "image/jpeg"
+        assert r.content == b"\xff\xd8\xffLIVE"
+        assert r.headers["x-captured-at"].endswith("+00:00")
+        assert app_service.list_images() == []
+
+
+def test_stale_live_frame_falls_back_to_capture(app_service):
+    import os
+    import time
+
+    live = app_service.config.live_file
+    live.write_bytes(b"\xff\xd8\xffOLD")
+    old = time.time() - 60
+    os.utime(live, (old, old))
+    app = create_http_app(app_service)
+    with TestClient(app) as client:
+        r = client.get("/api/preview.jpg")
+        assert r.status_code == 200
+        assert r.content.startswith(b"\xff\xd8\xff")
+        assert r.content.endswith(b"ROT180")
+        assert app_service.list_images() == []
+
+
 def test_apple_touch_icon_and_favicon(app_service):
     app = create_http_app(app_service)
     with TestClient(app) as client:

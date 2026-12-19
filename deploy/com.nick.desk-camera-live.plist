@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Persistent live-preview helper for the desk camera.
+
+  Runs the same `deskcam-capture` binary (swift/deskcam_capture.swift) in its
+  `live` mode: a long-lived AVCaptureSession that writes the latest 1280x720
+  JPEG frame atomically to live.jpg ~15 times a second (oriented 180°, since
+  the clamp is mounted upside down). The server serves those frames as the
+  MJPEG stream at /api/live.mjpg and /api/preview.jpg.
+
+  It is a separate LaunchAgent so TCC sees the helper binary as the job's
+  process (same binary path that already holds the Camera grant). It must run
+  directly, not through the capture helper's shell wrapper.
+
+  Coordination with still captures: before a capture the server writes
+  .live-pause; this job stops its session (freeing the camera) and writes the
+  epoch to .live-paused; the server captures, then removes .live-pause and the
+  session resumes.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nick.desk-camera-live</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/nick/.local/share/desk-camera/bin/deskcam-capture</string>
+    <string>live</string>
+    <string>-d</string>
+    <string>UVC Camera</string>
+    <string>-o</string>
+    <string>/Users/nick/.local/share/desk-camera/live.jpg</string>
+    <string>-p</string>
+    <string>/Users/nick/.local/share/desk-camera/.live-pause</string>
+    <string>-a</string>
+    <string>/Users/nick/.local/share/desk-camera/.live-paused</string>
+    <string>-s</string>
+    <string>1280x720</string>
+    <string>--fps</string>
+    <string>15</string>
+    <string>-q</string>
+    <string>0.55</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+
+  <key>StandardOutPath</key>
+  <string>/Users/nick/.local/share/desk-camera/live-stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/nick/.local/share/desk-camera/live-stderr.log</string>
+</dict>
+</plist>

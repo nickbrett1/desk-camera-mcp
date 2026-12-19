@@ -48,7 +48,8 @@ past images.
 | `GET /theme.css` | the house design-language theme (`@nb/theme`, lifted verbatim from `ui-registry`) |
 | `POST /api/frames/<id>/delete` | delete row + file |
 | `POST /api/capture` | capture a frame now (same path as `capture_image`); frame is stored |
-| `GET /api/preview.jpg` | live-view frame: not stored, `no-store`, `X-Captured-At` header |
+| `GET /api/preview.jpg` | live-view frame: latest frame from the live helper if fresh, else a one-shot capture; never stored; `no-store`, `X-Captured-At` |
+| `GET /api/live.mjpg` | live-view stream: multipart MJPEG fed by the live helper (~15 fps) |
 | `GET /apple-touch-icon.png`, `/icon.png` | generated app icon |
 | `/mcp` | MCP streamable-http endpoint |
 
@@ -82,6 +83,24 @@ The `auto` default selects this on `darwin` and a plain subprocess elsewhere
 (Linux / unit tests). The grant is not tied to the python/binary path, so it
 survives both the LaunchAgent's `kill -9` respawn and a fetch-launch payload
 swap.
+
+### Live view (MJPEG, separate LaunchAgent)
+
+The gallery's Live view is **not** a poll of the still-capture path (one still
+takes ~4.4 s, which is why it looked like 0.2 fps). Instead
+`deploy/com.nick.desk-camera-live.plist` (`com.nick.desk-camera-live`) runs
+`deskcam-capture live`, a persistent `AVCaptureVideoDataOutput` session that
+writes a 1280x720 JPEG frame to `~/.local/share/desk-camera/live.jpg` ~15 times
+a second (oriented 180°). The server streams that file as `multipart/x-mixed-replace`
+on `/api/live.mjpg`, which is what the gallery `<img>` renders — one connection,
+same approach as ustreamer on the Brio.
+
+Still captures need the camera exclusively, so `DeskCameraService` writes
+`.live-pause`, waits for the helper's `.live-paused` ack (the helper stops its
+session and releases the device), runs the capture, then removes `.live-pause`
+and the helper resumes. If the helper is not running (Linux/tests, or the
+LaunchAgent is not installed), `/api/preview.jpg` falls back to the old
+one-shot capture and the pause step is a no-op.
 
 ### Rotation and resolution
 

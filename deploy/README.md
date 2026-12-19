@@ -17,8 +17,12 @@ it into `releases/<version>/`, flips `current`, and execs
 dir="$HOME/.local/share/desk-camera-mcp"; mkdir -p "$dir"
 curl -fsSL https://github.com/nickbrett1/desk-camera-mcp/releases/latest/download/fetch-launch.sh \
   -o "$dir/fetch-launch.sh" && chmod +x "$dir/fetch-launch.sh"
-cp deploy/com.nick.desk-camera-mcp.plist deploy/com.nick.desk-camera-capture.plist ~/Library/LaunchAgents/
-plutil -lint ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist ~/Library/LaunchAgents/com.nick.desk-camera-capture.plist
+cp deploy/com.nick.desk-camera-mcp.plist deploy/com.nick.desk-camera-capture.plist \
+   deploy/com.nick.desk-camera-live.plist ~/Library/LaunchAgents/
+plutil -lint ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist \
+  ~/Library/LaunchAgents/com.nick.desk-camera-capture.plist \
+  ~/Library/LaunchAgents/com.nick.desk-camera-live.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-live.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-capture.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist
 ```
@@ -74,6 +78,18 @@ fetch-launch version swap.
 
 The pre-4K setup (plain `/opt/homebrew/bin/imagesnap`) still works at 1080p if
 you point `DESK_CAMERA_IMAGESNAP` back at it and re-bootstrap the helper.
+
+### Live view (`com.nick.desk-camera-live`)
+
+`deskcam-capture live` is the same binary in long-running mode: it keeps an
+`AVCaptureVideoDataOutput` session open, writing 1280x720 JPEG frames to
+`~/.local/share/desk-camera/live.jpg` ~15×/s (rotated 180°). The server's
+`/api/live.mjpg` streams it as MJPEG. Still captures coordinate with it via
+`.live-pause` / `.live-paused` (helper stops its session, server captures,
+helper resumes), so the camera is never opened by two processes at once.
+Check `launchctl print gui/$(id -u)/com.nick.desk-camera-live` and
+`stat -f %m ~/.local/share/desk-camera/live.jpg` (should change many times a
+second) if the live view ever goes dark.
 
 ## MCPHub (on ryzen)
 

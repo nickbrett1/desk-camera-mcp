@@ -17,6 +17,8 @@
 // keys on the binary path).
 
 import AVFoundation
+import AppKit
+import CoreImage
 import Foundation
 
 func fail(_ message: String) -> Never {
@@ -26,6 +28,256 @@ func fail(_ message: String) -> Never {
 
 func note(_ message: String) {
     FileHandle.standardError.write((message + "\n").data(using: .utf8)!)
+}
+
+
+// MARK: - live mode
+//
+//   deskcam-capture live -d "UVC Camera" -o ~/.local/share/desk-camera/live.jpg \
+//       -p .live-pause -a .live-paused -s 1280x720 --fps 15 -q 0.55
+//
+// A persistent capture session that writes the latest JPEG frame atomically to
+// -o over and over (for the gallery's MJPEG live view). The desk camera is
+// mounted upside down so each frame is oriented 180 degrees here.
+//
+// The still capture helper and this process cannot hold the camera at once: the
+// server writes -p (pause file), this process stops its session and writes the
+// current epoch to -a (ack file), and resumes once -p disappears.
+
+final class LiveState {
+    let lock = NSLock()
+    var paused = false
+    var running = false
+}
+
+final class LiveDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    let outURL: URL
+    let quality: Double
+    let minInterval: TimeInterval
+    let state: LiveState
+    let context = CIContext(options: [.useSoftwareRenderer: false])
+    var lastEmit = Date.distantPast
+
+    init(outURL: URL, quality: Double, fps: Double, state: LiveState) {
+        self.outURL = outURL
+        self.quality = quality
+        self.minInterval = fps > 0 ? 1.0 / fps : 0
+        self.state = state
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        state.lock.lock()
+        let paused = state.paused
+        state.lock.unlock()
+        if paused { return }
+
+        let now = Date()
+        if now.timeIntervalSince(lastEmit) < minInterval { return }
+        lastEmit = now
+
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let image = CIImage(cvPixelBuffer: pixelBuffer).oriented(.down)
+        guard let cgImage = context.createCGImage(image, from: image.extent) else { return }
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        guard
+            let data = rep.representation(
+                using: .jpeg, properties: [.compressionFactor: quality])
+        else { return }
+        do {
+            try data.write(to: outURL, options: .atomic)
+        } catch {
+            // transient write failure — next frame overwrites
+        }
+    }
+}
+
+func runLive(_ args: [String]) -> Never {
+    var deviceName = "UVC Camera"
+    var outPath = FileManager.default.currentDirectoryPath + "/live.jpg"
+    var pausePath = ""
+    var ackPath = ""
+    var maxWidth = 1280
+    var maxHeight = 720
+    var fps = 15.0
+    var quality = 0.55
+
+    var i = 0
+    while i < args.count {
+        switch args[i] {
+        case "-d":
+            i += 1
+            if i < args.count { deviceName = args[i] }
+        case "-o":
+            i += 1
+            if i < args.count { outPath = args[i] }
+        case "-p":
+            i += 1
+            if i < args.count { pausePath = args[i] }
+        case "-a":
+            i += 1
+            if i < args.count { ackPath = args[i] }
+        case "-s":
+            i += 1
+            if i < args.count {
+                let parts = args[i].lowercased().split(separator: "x")
+                if parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]), w > 0,
+                    h > 0
+                {
+                    maxWidth = w
+                    maxHeight = h
+                }
+            }
+        case "--fps":
+            i += 1
+            if i < args.count, let v = Double(args[i]), v > 0 { fps = v }
+        case "-q":
+            i += 1
+            if i < args.count, let v = Double(args[i]) { quality = v }
+        default:
+            break
+        }
+        i += 1
+    }
+
+    let deviceTypes: [AVCaptureDevice.DeviceType] = [
+        .external, .builtInWideAngleCamera, .continuityCamera, .deskViewCamera,
+    ]
+    let discovery = AVCaptureDevice.DiscoverySession(
+        deviceTypes: deviceTypes, mediaType: .video, position: .unspecified)
+    guard let device = discovery.devices.first(where: { $0.localizedName == deviceName })
+    else {
+        fail("deskcam-capture live: camera not found: \(deviceName)")
+    }
+
+    // Largest format up to the requested size that supports the target frame rate.
+    func pickFormat(minFps: Double) -> AVCaptureDevice.Format? {
+        var best: AVCaptureDevice.Format?
+        var bestPixels = 0
+        for format in device.formats {
+            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let w = Int(dims.width)
+            let h = Int(dims.height)
+            if w > maxWidth || h > maxHeight { continue }
+            if !format.videoSupportedFrameRateRanges.contains(where: {
+                $0.maxFrameRate >= minFps
+            }) { continue }
+            if w * h > bestPixels {
+                bestPixels = w * h
+                best = format
+            }
+        }
+        return best
+    }
+    let format = pickFormat(minFps: fps) ?? pickFormat(minFps: 1.0)
+    guard let format = format else {
+        fail("deskcam-capture live: no usable capture format for \(deviceName)")
+    }
+
+    let session = AVCaptureSession()
+    session.beginConfiguration()
+    do {
+        let input = try AVCaptureDeviceInput(device: device)
+        guard session.canAddInput(input) else {
+            fail("deskcam-capture live: cannot add camera input")
+        }
+        session.addInput(input)
+        let output = AVCaptureVideoDataOutput()
+        output.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ]
+        output.alwaysDiscardsLateVideoFrames = true
+        guard session.canAddOutput(output) else {
+            fail("deskcam-capture live: cannot add video output")
+        }
+        session.addOutput(output)
+        session.commitConfiguration()
+
+        let state = LiveState()
+        let outURL = URL(fileURLWithPath: outPath)
+        let delegate = LiveDelegate(
+            outURL: outURL, quality: quality, fps: fps, state: state)
+        let queue = DispatchQueue(label: "deskcam.live.frames")
+        output.setSampleBufferDelegate(delegate, queue: queue)
+
+        session.startRunning()
+        state.lock.lock()
+        state.running = true
+        state.lock.unlock()
+
+        do {
+            try device.lockForConfiguration()
+            device.activeFormat = format
+            if let range = format.videoSupportedFrameRateRanges.max(by: {
+                $0.maxFrameRate < $1.maxFrameRate
+            }) {
+                device.activeVideoMinFrameDuration = range.minFrameDuration
+                device.activeVideoMaxFrameDuration = range.minFrameDuration
+            }
+            device.unlockForConfiguration()
+        } catch {
+            session.stopRunning()
+            fail("deskcam-capture live: format error: \(error)")
+        }
+
+        let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        note(
+            "deskcam-capture live: \(deviceName) \(dims.width)x\(dims.height) -> \(outPath)"
+        )
+
+        // Watch the pause file. Stopping the session releases the device so the
+        // still capture helper can take it; removing the file resumes streaming.
+        let control = DispatchQueue(label: "deskcam.live.control")
+        let timer = DispatchSource.makeTimerSource(queue: control)
+        timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
+        timer.setEventHandler {
+            let wantPause = !pausePath.isEmpty && FileManager.default.fileExists(atPath: pausePath)
+            state.lock.lock()
+            let alreadyPaused = state.paused
+            state.lock.unlock()
+            if wantPause == alreadyPaused { return }
+            if wantPause {
+                session.stopRunning()
+                note("deskcam-capture live: paused")
+                if !ackPath.isEmpty {
+                    try? String(Date().timeIntervalSince1970).write(
+                        toFile: ackPath, atomically: true, encoding: .utf8)
+                }
+            } else {
+                session.startRunning()
+                note("deskcam-capture live: resumed")
+            }
+            state.lock.lock()
+            state.paused = wantPause
+            state.lock.unlock()
+        }
+        timer.resume()
+
+        // Stop cleanly on SIGTERM/SIGINT so launchd restarts leave no stale device.
+        signal(SIGTERM, SIG_IGN)
+        signal(SIGINT, SIG_IGN)
+        for sig in [SIGTERM, SIGINT] {
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: control)
+            src.setEventHandler {
+                session.stopRunning()
+                exit(0)
+            }
+            src.resume()
+            signalSources.append(src)
+        }
+
+        dispatchMain()
+    } catch {
+        fail("deskcam-capture live: setup error: \(error)")
+    }
+}
+
+var signalSources: [DispatchSourceSignal] = []
+
+if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "live" {
+    runLive(Array(CommandLine.arguments.dropFirst(2)))
 }
 
 var deviceName = "UVC Camera"

@@ -62,6 +62,21 @@ class Config:
         return self.data_dir / "frames"
 
     @property
+    def live_file(self) -> Path:
+        """Latest JPEG frame from the persistent live-capture helper."""
+        return Path(os.environ.get("DESK_CAMERA_LIVE_FILE") or self.data_dir / "live.jpg")
+
+    @property
+    def live_pause(self) -> Path:
+        """Pause flag read by the live helper (stops its session, frees the camera)."""
+        return self.data_dir / ".live-pause"
+
+    @property
+    def live_paused(self) -> Path:
+        """Ack file the live helper writes (epoch seconds) once paused."""
+        return self.data_dir / ".live-paused"
+
+    @property
     def capture_request(self) -> Path:
         """File the launchctl capture helper reads its destination path from."""
         raw = os.environ.get("DESK_CAMERA_CAPTURE_REQUEST")

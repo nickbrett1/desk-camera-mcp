@@ -10,7 +10,8 @@ HTTP routes on the same listener as ``/mcp``:
 * ``GET /apple-touch-icon.png``, ``GET /icon.png`` — the app icon (iOS + favicon)
 * ``POST /api/frames/{id}/delete`` — delete row + file (used by the gallery)
 * ``POST /api/capture`` — capture a new frame now (the gallery's Capture button)
-* ``GET /api/preview.jpg`` — live view: a fresh frame, never stored
+* ``GET /api/preview.jpg`` — live view: one fresh frame, never stored
+* ``GET /api/live.mjpg`` — live view: MJPEG stream from the live-capture helper
 """
 
 from __future__ import annotations
@@ -26,7 +27,13 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import (
+    HTMLResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from starlette.routing import Route
 
 from .capture import CaptureError
@@ -315,58 +322,53 @@ renderTimes();
 setInterval(renderTimes, 30000);
 
 let liveOn = true;
-let liveRunning = false;
-let liveUrl = null;
 const liveImg = document.getElementById('live');
 const liveStatus = document.getElementById('live-status');
 const liveDot = document.getElementById('live-dot');
 const liveToggle = document.getElementById('live-toggle');
 
-function sleep(ms) {{ return new Promise(r => setTimeout(r, ms)); }}
-async function liveLoop() {{
-  if (liveRunning) return;
-  liveRunning = true;
-  try {{
-  while (liveOn) {{
-    if (document.hidden) {{ await sleep(1000); continue; }}
-    try {{
-      const r = await fetch('/api/preview.jpg?t=' + Date.now(), {{cache: 'no-store'}});
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const blob = await r.blob();
-      const url = URL.createObjectURL(blob);
-      const old = liveUrl;
-      liveUrl = url;
-      liveImg.src = url;
-      if (old) setTimeout(() => URL.revokeObjectURL(old), 5000);
-      const at = r.headers.get('X-Captured-At');
-      liveStatus.textContent = at ? 'updated ' + fmtLocal(at) : 'updated';
-    }} catch (e) {{
-      liveStatus.textContent = 'preview unavailable (' + e.message + ')';
-    }}
-    await sleep(liveOn ? 750 : 1000);
-  }}
-  }} finally {{ liveRunning = false; }}
+// The persistent live-capture helper (com.nick.desk-camera-live) writes JPEG
+// frames continuously; the server fans them out as one MJPEG stream, so the
+// browser only holds one connection instead of polling a new still each time.
+function startLive() {{
+  liveStatus.textContent = 'streaming…';
+  liveImg.src = '/api/live.mjpg?t=' + Date.now();
+}}
+function stopLive() {{
+  liveImg.src = '';
+  liveStatus.textContent = 'paused';
 }}
 function toggleLive() {{
   liveOn = !liveOn;
   liveToggle.textContent = liveOn ? 'Pause' : 'Resume';
   liveDot.classList.toggle('paused', !liveOn);
-  if (liveOn) {{ liveStatus.textContent = 'resuming…'; liveLoop(); }}
-  else {{ liveStatus.textContent = 'paused'; }}
+  if (liveOn) startLive(); else stopLive();
 }}
-liveLoop();
+liveImg.onerror = () => {{
+  if (!liveOn) return;
+  liveStatus.textContent = 'stream unavailable — retrying…';
+  liveImg.src = '';
+  setTimeout(() => {{ if (liveOn) startLive(); }}, 2000);
+}};
+document.addEventListener('visibilitychange', () => {{
+  if (document.hidden) {{ if (liveOn) liveImg.src = ''; }}
+  else if (liveOn) startLive();
+}});
+startLive();
 
 async function shoot() {{
   const b = document.getElementById('capture');
   b.disabled = true; b.textContent = 'Capturing…';
   liveOn = false;
+  liveImg.src = '';
+  liveStatus.textContent = 'paused for capture…';
   try {{
     const r = await fetch('/api/capture', {{method: 'POST'}});
     if (r.ok) {{ location.reload(); return; }}
     alert('capture failed: ' + r.status);
   }} catch (e) {{ alert('capture failed: ' + e); }}
   b.disabled = false; b.textContent = 'Capture now';
-  liveOn = true; liveDot.classList.remove('paused'); liveToggle.textContent = 'Pause'; liveLoop();
+  liveOn = true; liveDot.classList.remove('paused'); liveToggle.textContent = 'Pause'; startLive();
 }}
 async function del(id) {{
   if (!confirm('Delete ' + id + '?')) return;
@@ -412,6 +414,15 @@ def create_http_app(service: DeskCameraService) -> Starlette:
     last_preview: dict[str, Any] = {"ts": 0.0, "data": b"", "captured_at": ""}
 
     async def preview(_request: Request) -> Response:
+        live = await run_in_threadpool(service.live_frame)
+        if live is not None:
+            data, captured_at = live
+            return Response(
+                content=data,
+                media_type="image/jpeg",
+                headers={"Cache-Control": "no-store", "X-Captured-At": captured_at},
+            )
+        # No live helper running: fall back to a one-shot still capture.
         # Coalesce: a request that waited for an in-flight capture gets its
         # result instead of starting another one.
         async with preview_lock:
@@ -432,6 +443,47 @@ def create_http_app(service: DeskCameraService) -> Starlette:
                 "Cache-Control": "no-store",
                 "X-Captured-At": captured_at,
             },
+        )
+
+    async def live_stream(_request: Request) -> Response:
+        path = service.config.live_file
+        boundary = b"--frame"
+
+        async def frames():
+            last_ns = -1
+            while True:
+                if await _request.is_disconnected():
+                    break
+                try:
+                    st = await run_in_threadpool(path.stat)
+                except OSError:
+                    await asyncio.sleep(0.25)
+                    continue
+                if st.st_mtime_ns == last_ns or time.time() - st.st_mtime > 3.0:
+                    await asyncio.sleep(0.02)
+                    continue
+                try:
+                    data = await run_in_threadpool(path.read_bytes)
+                except OSError:
+                    await asyncio.sleep(0.1)
+                    continue
+                if not data.startswith(b"\xff\xd8\xff"):
+                    await asyncio.sleep(0.1)
+                    continue
+                last_ns = st.st_mtime_ns
+                yield (
+                    boundary
+                    + b"\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                    + str(len(data)).encode()
+                    + b"\r\n\r\n"
+                    + data
+                    + b"\r\n"
+                )
+
+        return StreamingResponse(
+            frames(),
+            media_type="multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store"},
         )
 
     async def capture_now(_request: Request) -> Response:
@@ -467,6 +519,7 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             Route("/api/frames/{frame_id}/delete", delete_frame, methods=["POST"]),
             Route("/api/capture", capture_now, methods=["POST"]),
             Route("/api/preview.jpg", preview, methods=["GET"]),
+            Route("/api/live.mjpg", live_stream, methods=["GET"]),
         ]
     )
     return app
