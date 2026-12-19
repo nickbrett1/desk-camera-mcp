@@ -197,6 +197,14 @@ def _gallery_html(service: DeskCameraService) -> str:
   .live:fullscreen .live-stage {{ flex: 1; aspect-ratio: auto; min-height: 0; }}
   .live::backdrop {{ background: var(--bg); }}
   .live-stage img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
+  .live-stage {{ position: relative; }}
+  /* YouTube-style control overlaid on the frame: bottom-right corner. */
+  .live-expand {{ position: absolute; right: 8px; bottom: 8px; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; background: rgba(2, 6, 16, 0.62); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius-sm); cursor: pointer; opacity: 0.75; transition: opacity 0.15s ease, background 0.15s ease; }}
+  .live-stage:hover .live-expand, .live-expand:focus-visible {{ opacity: 1; background: rgba(2, 6, 16, 0.85); }}
+  @media (hover: none) {{ .live-expand {{ opacity: 1; }} }}
+  .live-expand .icon-collapse {{ display: none; }}
+  .live.expanded .live-expand .icon-expand, .live:fullscreen .live-expand .icon-expand {{ display: none; }}
+  .live.expanded .live-expand .icon-collapse, .live:fullscreen .live-expand .icon-collapse {{ display: block; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }}
   .day {{ margin-bottom: 14px; }}
   .day > summary {{ list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; padding: 4px 0; user-select: none; }}
@@ -232,10 +240,13 @@ def _gallery_html(service: DeskCameraService) -> str:
     <span class="micro">Live view</span>
     <span id="live-status" class="live-status hint">starting…</span>
     <button id="live-toggle" class="btn" onclick="toggleLive()">Pause</button>
-    <button id="live-expand" class="btn" onclick="toggleExpand()">Expand</button>
   </div>
   <div class="live-stage">
     <img id="live" alt="Live view of the desk">
+    <button id="live-expand" class="live-expand" onclick="toggleExpand()" aria-label="Full screen" title="Full screen">
+      <svg class="icon-expand" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <svg class="icon-collapse" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
   </div>
 </div>
 <div id="frames">{body}
@@ -372,7 +383,9 @@ function isExpanded() {{
   return document.fullscreenElement === livePanel || livePanel.classList.contains('expanded');
 }}
 function syncExpandLabel() {{
-  liveExpand.textContent = isExpanded() ? 'Collapse' : 'Expand';
+  const label = isExpanded() ? 'Exit full screen' : 'Full screen';
+  liveExpand.setAttribute('aria-label', label);
+  liveExpand.title = label;
 }}
 async function toggleExpand() {{
   if (document.fullscreenElement) {{ await document.exitFullscreen(); return; }}

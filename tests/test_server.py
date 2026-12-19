@@ -193,6 +193,7 @@ def test_preview_prefers_live_frame(app_service):
         page = client.get("/").text
         assert "/api/live.mjpg" in page
         assert 'id="live-expand"' in page
+        assert 'class="live-expand"' in page
         assert "requestFullscreen" in page
         r = client.get("/api/preview.jpg")
         assert r.status_code == 200
