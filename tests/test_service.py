@@ -106,15 +106,33 @@ def test_live_helper_idle_paused_until_a_viewer_connects(service: DeskCameraServ
     pause = service.config.live_pause
     service.live_idle()
     assert pause.exists()
-    service.live_viewer_joined()
+    first = service.live_viewer_joined()
     assert not pause.exists()
     # A second viewer keeps the helper streaming when the first one leaves.
-    service.live_viewer_joined()
-    service.live_viewer_left()
+    second = service.live_viewer_joined()
+    service.live_viewer_left(first)
     assert not pause.exists()
-    service.live_viewer_left()
+    service.live_viewer_left(second)
     assert pause.exists()
     assert service.live_viewer_count() == 0
+
+
+def test_abandoned_viewer_lease_expires_and_pauses_the_helper(service: DeskCameraService):
+    """A vanished stream whose finally never runs must still stop the helper."""
+    pause = service.config.live_pause
+    token = service.live_viewer_joined()
+    assert not pause.exists()
+    # No touch for longer than the lease (simulate by ageing the lease).
+    service._live_viewers[token] = time.time() - 1000
+    service.live_reap()
+    assert pause.exists()
+    assert service.live_viewer_count() == 0
+    # A touched lease is renewed and stays live.
+    token = service.live_viewer_joined()
+    service._live_viewers[token] = time.time() - 1000
+    service.live_viewer_touch(token)
+    service.live_reap()
+    assert not pause.exists()
 
 
 def test_capture_while_idle_leaves_the_helper_paused(service: DeskCameraService):
@@ -145,6 +163,7 @@ def test_capture_with_a_viewer_pauses_the_helper_then_resumes(
     service.live_viewer_joined()
     assert not pause.exists()
     service.capture_image()
+    service.live_reap()  # fresh lease: the viewer still holds the stream open
     assert seen == [True]
     assert not pause.exists()
 

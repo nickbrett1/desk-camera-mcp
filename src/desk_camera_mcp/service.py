@@ -24,6 +24,10 @@ from .timeparse import format_utc, parse_since, parse_until
 _LIVE_PAUSE_LOCK = threading.Lock()
 LIVE_FRESH_SECONDS = 3.0
 LIVE_PAUSE_WAIT = 3.0
+# A live viewer must touch its lease at least this often (a frame a second at
+# ~15 fps normally; the reaper checks every LIVE_REAP_INTERVAL seconds).
+LIVE_VIEWER_LEASE_SECONDS = 10.0
+LIVE_REAP_INTERVAL = 2.0
 
 MAX_LABEL_LEN = 200
 MAX_NOTE_LEN = 4000
@@ -62,9 +66,14 @@ class DeskCameraService:
         # State behind the live helper's pause flag: the helper streams only
         # while an MJPEG viewer is connected (and never during a capture), so
         # an unwatched camera session does not burn CPU. See _apply_live_pause.
+        # Viewers hold leases (token -> last touch) rather than relying on a
+        # stream generator's finally: a client disconnect need not close the
+        # generator, so an untouched lease expires instead.
         self._live_lock = threading.Lock()
-        self._live_viewers = 0
+        self._live_viewers: dict[int, float] = {}
+        self._live_viewer_seq = 0
         self._live_captures = 0
+        self._live_reaper: threading.Thread | None = None
 
     # -- live preview ---------------------------------------------------
 
@@ -98,8 +107,12 @@ class DeskCameraService:
         Caller must hold ``self._live_lock``. A missing helper (e.g. Linux
         tests) simply never reads the flag; writing it is harmless.
         """
+        now = time.time() if now is None else now
+        for token, last in list(self._live_viewers.items()):
+            if now - last > LIVE_VIEWER_LEASE_SECONDS:
+                del self._live_viewers[token]
         pause = self.config.live_pause
-        want_pause = self._live_viewers == 0 or self._live_captures > 0
+        want_pause = not self._live_viewers or self._live_captures > 0
         try:
             if want_pause:
                 pause.parent.mkdir(parents=True, exist_ok=True)
@@ -115,21 +128,63 @@ class DeskCameraService:
         with self._live_lock:
             self._apply_live_pause()
 
-    def live_viewer_joined(self) -> None:
-        """A live viewer (MJPEG stream) connected: let the helper stream."""
-        with self._live_lock:
-            self._live_viewers += 1
-            self._apply_live_pause()
+    def live_viewer_joined(self) -> int:
+        """A live viewer (MJPEG stream) connected: let the helper stream.
 
-    def live_viewer_left(self) -> None:
+        Returns the viewer's lease token; touch it as frames are served and
+        release it with ``live_viewer_left`` when the stream ends.
+        """
+        with self._live_lock:
+            self._live_viewer_seq += 1
+            token = self._live_viewer_seq
+            self._live_viewers[token] = time.time()
+            self._apply_live_pause()
+            return token
+
+    def live_viewer_touch(self, token: int) -> None:
+        """The viewer is still consuming frames: renew its lease."""
+        with self._live_lock:
+            if token in self._live_viewers:
+                self._live_viewers[token] = time.time()
+
+    def live_viewer_left(self, token: int) -> None:
         """A live viewer disconnected: pause the helper if it was the last."""
         with self._live_lock:
-            self._live_viewers = max(0, self._live_viewers - 1)
+            self._live_viewers.pop(token, None)
             self._apply_live_pause()
+
+    def live_reap(self) -> None:
+        """Drop expired viewer leases and re-apply the pause flag.
+
+        Called periodically (``start_live_reaper``) so a viewer whose stream
+        vanished without the generator's finally running still stops the
+        helper once its lease goes untouched.
+        """
+        with self._live_lock:
+            self._apply_live_pause()
+
+    def start_live_reaper(self, interval: float = LIVE_REAP_INTERVAL) -> None:
+        """Start the daemon that expires viewer leases (idempotent)."""
+        if self._live_reaper is not None:
+            return
+
+        def loop() -> None:
+            while True:
+                time.sleep(interval)
+                try:
+                    self.live_reap()
+                except Exception:
+                    pass
+
+        self._live_reaper = threading.Thread(
+            target=loop, name="live-viewer-reaper", daemon=True
+        )
+        self._live_reaper.start()
 
     def live_viewer_count(self) -> int:
         with self._live_lock:
-            return self._live_viewers
+            self._apply_live_pause()
+            return len(self._live_viewers)
 
     @contextmanager
     def _live_paused(self) -> Iterator[None]:

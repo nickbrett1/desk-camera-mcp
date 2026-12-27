@@ -501,8 +501,11 @@ def create_http_app(service: DeskCameraService) -> Starlette:
         async def frames():
             last_ns = -1
             # The live helper streams only while someone is watching: the
-            # stream's lifetime is the viewer's lifetime.
-            await run_in_threadpool(service.live_viewer_joined)
+            # stream's lifetime is the viewer's lifetime. Each served frame
+            # renews the viewer's lease; if the client vanishes without the
+            # generator closing, the lease expires and the reaper pauses the
+            # helper (a disconnected stream's finally is not guaranteed).
+            token = await run_in_threadpool(service.live_viewer_joined)
             try:
                 while True:
                     if await _request.is_disconnected():
@@ -524,6 +527,7 @@ def create_http_app(service: DeskCameraService) -> Starlette:
                         await asyncio.sleep(0.1)
                         continue
                     last_ns = st.st_mtime_ns
+                    service.live_viewer_touch(token)
                     yield (
                         boundary
                         + b"\r\nContent-Type: image/jpeg\r\nContent-Length: "
@@ -533,7 +537,7 @@ def create_http_app(service: DeskCameraService) -> Starlette:
                         + b"\r\n"
                     )
             finally:
-                await run_in_threadpool(service.live_viewer_left)
+                await run_in_threadpool(service.live_viewer_left, token)
 
         return StreamingResponse(
             frames(),

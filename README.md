@@ -104,6 +104,14 @@ stops its `AVCaptureSession` (camera released, ~0 CPU); connecting to
 `/api/live.mjpg` resumes it within ~2 s, and MCP `capture_image` still works
 unchanged because the device is already free.
 
+A viewer holds a **lease** rather than trusting the stream's `finally`: every
+served frame calls `live_viewer_touch`, and the server's reaper thread
+(`start_live_reaper`, 2 s tick) drops leases untouched for
+`LIVE_VIEWER_LEASE_SECONDS` (10 s) and re-applies the pause flag. That is what
+stops the helper when a client vanishes without the generator closing —
+Starlette/uvicorn does not guarantee `finally` runs on a dead client, so a
+counter alone leaked and the helper stayed streaming.
+
 Still captures need the camera exclusively, so `DeskCameraService` writes
 `.live-pause`, waits for the helper's `.live-paused` ack (the helper stops its
 session and releases the device), runs the capture, then removes `.live-pause`

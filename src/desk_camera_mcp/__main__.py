@@ -36,6 +36,7 @@ def serve() -> int:
     # Nobody is watching yet: keep the live helper paused until a viewer
     # connects (see service.live_viewer_joined / live_viewer_left).
     service.live_idle()
+    service.start_live_reaper()
     app = create_http_app(service)
     print(
         f"desk-camera-mcp {__version__} listening on http://{config.host}:{config.port} "
