@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,53 @@ def test_stats(service: DeskCameraService):
     assert stats["oldest_captured_at"]
     assert stats["newest_captured_at"]
     assert stats["uptime_seconds"] >= 0
+
+
+def test_live_helper_idle_paused_until_a_viewer_connects(service: DeskCameraService):
+    pause = service.config.live_pause
+    service.live_idle()
+    assert pause.exists()
+    service.live_viewer_joined()
+    assert not pause.exists()
+    # A second viewer keeps the helper streaming when the first one leaves.
+    service.live_viewer_joined()
+    service.live_viewer_left()
+    assert not pause.exists()
+    service.live_viewer_left()
+    assert pause.exists()
+    assert service.live_viewer_count() == 0
+
+
+def test_capture_while_idle_leaves_the_helper_paused(service: DeskCameraService):
+    pause = service.config.live_pause
+    # A frame the helper wrote just before it paused is still "fresh".
+    service.config.live_file.write_bytes(b"\xff\xd8\xffLIVE")
+    service.live_idle()
+    service.capture_image()
+    assert pause.exists()
+    assert len(service.list_images()) == 1
+
+
+def test_capture_with_a_viewer_pauses_the_helper_then_resumes(
+    service: DeskCameraService, monkeypatch
+):
+    pause = service.config.live_pause
+    seen: list[bool] = []
+    real = capture_to_file
+
+    def spy(*args, **kwargs):
+        seen.append(pause.exists())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr("desk_camera_mcp.service.capture_to_file", spy)
+    service.config.live_file.write_bytes(b"\xff\xd8\xffLIVE")
+    # The helper's ack, so the capture does not wait out LIVE_PAUSE_WAIT.
+    service.config.live_paused.write_text(str(time.time() + 1000))
+    service.live_viewer_joined()
+    assert not pause.exists()
+    service.capture_image()
+    assert seen == [True]
+    assert not pause.exists()
 
 
 def test_real_imagesnap_capture_when_available(tmp_path: Path):

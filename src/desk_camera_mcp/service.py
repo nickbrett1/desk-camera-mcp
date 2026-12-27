@@ -59,6 +59,12 @@ class DeskCameraService:
         )
         self.started_at = time.time()
         self.launcher = resolve_launcher(self.config.capture_launcher)
+        # State behind the live helper's pause flag: the helper streams only
+        # while an MJPEG viewer is connected (and never during a capture), so
+        # an unwatched camera session does not burn CPU. See _apply_live_pause.
+        self._live_lock = threading.Lock()
+        self._live_viewers = 0
+        self._live_captures = 0
 
     # -- live preview ---------------------------------------------------
 
@@ -80,29 +86,72 @@ class DeskCameraService:
         captured = format_utc(datetime.fromtimestamp(st.st_mtime, UTC))
         return data, captured
 
+    def _apply_live_pause(self, now: float | None = None) -> None:
+        """Bring the live helper's pause flag in line with viewers/captures.
+
+        The helper streams only while there is something to serve: at least
+        one live viewer (``live_viewer_joined``/``live_viewer_left``) and no
+        capture in flight. Otherwise the pause flag stays set, the helper
+        stops its capture session (freeing the camera, ~0 CPU) and still
+        captures work because the device is already free.
+
+        Caller must hold ``self._live_lock``. A missing helper (e.g. Linux
+        tests) simply never reads the flag; writing it is harmless.
+        """
+        pause = self.config.live_pause
+        want_pause = self._live_viewers == 0 or self._live_captures > 0
+        try:
+            if want_pause:
+                pause.parent.mkdir(parents=True, exist_ok=True)
+                if not pause.exists():
+                    pause.write_text(str(now if now is not None else time.time()))
+            elif pause.exists():
+                pause.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def live_idle(self) -> None:
+        """Start in the paused state: nobody is watching yet."""
+        with self._live_lock:
+            self._apply_live_pause()
+
+    def live_viewer_joined(self) -> None:
+        """A live viewer (MJPEG stream) connected: let the helper stream."""
+        with self._live_lock:
+            self._live_viewers += 1
+            self._apply_live_pause()
+
+    def live_viewer_left(self) -> None:
+        """A live viewer disconnected: pause the helper if it was the last."""
+        with self._live_lock:
+            self._live_viewers = max(0, self._live_viewers - 1)
+            self._apply_live_pause()
+
+    def live_viewer_count(self) -> int:
+        with self._live_lock:
+            return self._live_viewers
+
     @contextmanager
     def _live_paused(self) -> Iterator[None]:
         """Ask the live helper to release the camera for the duration of a capture.
 
-        A no-op when the helper is not running (e.g. Linux tests, or the live
-        LaunchAgent is not installed).
+        The pause flag is held by the viewer/capture state machine
+        (``_apply_live_pause``): a capture with a live viewer pauses the
+        helper and waits for its ack; an idle-paused helper is already paused
+        so there is nothing to wait for, and the flag is not released when the
+        capture ends unless a viewer is keeping it open.
         """
-        if self.live_frame() is None:
-            yield
-            return
         pause = self.config.live_pause
         ack = self.config.live_paused
         with _LIVE_PAUSE_LOCK:
-            already_paused = pause.exists() and ack.exists()
             started = time.time()
+            with self._live_lock:
+                was_paused = pause.exists()
+                streaming_and_unpaused = not was_paused and self.live_frame() is not None
+                self._live_captures += 1
+                self._apply_live_pause(started)
             try:
-                pause.parent.mkdir(parents=True, exist_ok=True)
-                pause.write_text(str(started))
-            except OSError:
-                yield
-                return
-            try:
-                if not already_paused:
+                if streaming_and_unpaused:
                     deadline = time.monotonic() + LIVE_PAUSE_WAIT
                     while time.monotonic() < deadline:
                         try:
@@ -111,14 +160,13 @@ class DeskCameraService:
                         except (OSError, ValueError):
                             pass
                         time.sleep(0.05)
-                # let the helper's stopRunning release the device
-                time.sleep(0.2)
+                    # let the helper's stopRunning release the device
+                    time.sleep(0.2)
                 yield
             finally:
-                try:
-                    pause.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                with self._live_lock:
+                    self._live_captures -= 1
+                    self._apply_live_pause()
 
     # -- capture --------------------------------------------------------
 

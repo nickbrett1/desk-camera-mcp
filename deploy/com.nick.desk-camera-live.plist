@@ -13,10 +13,12 @@
   process (same binary path that already holds the Camera grant). It must run
   directly, not through the capture helper's shell wrapper.
 
-  Coordination with still captures: before a capture the server writes
-  .live-pause; this job stops its session (freeing the camera) and writes the
-  epoch to .live-paused; the server captures, then removes .live-pause and the
-  session resumes.
+  Coordination with the server: .live-pause is the off switch. The server
+  keeps it set while nobody is watching /api/live.mjpg (so an unwatched
+  helper sits paused at ~0 CPU with the camera released) and while a still
+  capture is in flight; this job stops its session and writes the epoch to
+  .live-paused, and resumes when the flag is removed (a viewer connected, or
+  the capture finished).
 -->
 <plist version="1.0">
 <dict>

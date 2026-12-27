@@ -500,34 +500,40 @@ def create_http_app(service: DeskCameraService) -> Starlette:
 
         async def frames():
             last_ns = -1
-            while True:
-                if await _request.is_disconnected():
-                    break
-                try:
-                    st = await run_in_threadpool(path.stat)
-                except OSError:
-                    await asyncio.sleep(0.25)
-                    continue
-                if st.st_mtime_ns == last_ns or time.time() - st.st_mtime > 3.0:
-                    await asyncio.sleep(0.02)
-                    continue
-                try:
-                    data = await run_in_threadpool(path.read_bytes)
-                except OSError:
-                    await asyncio.sleep(0.1)
-                    continue
-                if not data.startswith(b"\xff\xd8\xff"):
-                    await asyncio.sleep(0.1)
-                    continue
-                last_ns = st.st_mtime_ns
-                yield (
-                    boundary
-                    + b"\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                    + str(len(data)).encode()
-                    + b"\r\n\r\n"
-                    + data
-                    + b"\r\n"
-                )
+            # The live helper streams only while someone is watching: the
+            # stream's lifetime is the viewer's lifetime.
+            await run_in_threadpool(service.live_viewer_joined)
+            try:
+                while True:
+                    if await _request.is_disconnected():
+                        break
+                    try:
+                        st = await run_in_threadpool(path.stat)
+                    except OSError:
+                        await asyncio.sleep(0.25)
+                        continue
+                    if st.st_mtime_ns == last_ns or time.time() - st.st_mtime > 3.0:
+                        await asyncio.sleep(0.02)
+                        continue
+                    try:
+                        data = await run_in_threadpool(path.read_bytes)
+                    except OSError:
+                        await asyncio.sleep(0.1)
+                        continue
+                    if not data.startswith(b"\xff\xd8\xff"):
+                        await asyncio.sleep(0.1)
+                        continue
+                    last_ns = st.st_mtime_ns
+                    yield (
+                        boundary
+                        + b"\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(data)).encode()
+                        + b"\r\n\r\n"
+                        + data
+                        + b"\r\n"
+                    )
+            finally:
+                await run_in_threadpool(service.live_viewer_left)
 
         return StreamingResponse(
             frames(),

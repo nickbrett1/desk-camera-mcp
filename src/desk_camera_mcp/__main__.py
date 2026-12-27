@@ -33,6 +33,9 @@ def serve() -> int:
 
     config = Config.from_env()
     service = DeskCameraService(config)
+    # Nobody is watching yet: keep the live helper paused until a viewer
+    # connects (see service.live_viewer_joined / live_viewer_left).
+    service.live_idle()
     app = create_http_app(service)
     print(
         f"desk-camera-mcp {__version__} listening on http://{config.host}:{config.port} "

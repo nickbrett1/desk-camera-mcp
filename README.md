@@ -95,12 +95,22 @@ a second (oriented 180°). The server streams that file as `multipart/x-mixed-re
 on `/api/live.mjpg`, which is what the gallery `<img>` renders — one connection,
 same approach as ustreamer on the Brio.
 
+The helper streams **only while someone is watching**. The pause flag
+(`.live-pause`) is the helper's off switch: `DeskCameraService` holds it set
+when there are no live viewers (server start — `live_idle()` — and after the
+last `/api/live.mjpg` connection closes) or while a still capture is in
+flight, and clears it the moment a viewer connects. While paused the helper
+stops its `AVCaptureSession` (camera released, ~0 CPU); connecting to
+`/api/live.mjpg` resumes it within ~2 s, and MCP `capture_image` still works
+unchanged because the device is already free.
+
 Still captures need the camera exclusively, so `DeskCameraService` writes
 `.live-pause`, waits for the helper's `.live-paused` ack (the helper stops its
 session and releases the device), runs the capture, then removes `.live-pause`
-and the helper resumes. If the helper is not running (Linux/tests, or the
-LaunchAgent is not installed), `/api/preview.jpg` falls back to the old
-one-shot capture and the pause step is a no-op.
+and the helper resumes — unless no one is watching, in which case the pause
+stays set. If the helper is not running (Linux/tests, or the LaunchAgent is
+not installed), `/api/preview.jpg` falls back to the old one-shot capture and
+the pause step is a no-op.
 
 ### Rotation and resolution
 
