@@ -48,6 +48,11 @@ final class LiveState {
     let lock = NSLock()
     var paused = false
     var running = false
+    // Last time a frame was actually written (or the session was resumed).
+    // The watchdog compares this against the stall threshold; a wedged
+    // AVCaptureSession stops delivering sample buffers without any error.
+    var lastFrameAt = Date()
+    var restarts = 0
 }
 
 final class LiveDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
@@ -88,6 +93,9 @@ final class LiveDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate
         else { return }
         do {
             try data.write(to: outURL, options: .atomic)
+            state.lock.lock()
+            state.lastFrameAt = now
+            state.lock.unlock()
         } catch {
             // transient write failure — next frame overwrites
         }
@@ -103,6 +111,9 @@ func runLive(_ args: [String]) -> Never {
     var maxHeight = 720
     var fps = 15.0
     var quality = 0.55
+    // A running (unpaused) session that writes no frame for this long is
+    // treated as wedged and restarted. 0 disables the watchdog.
+    var stallSeconds = 10.0
 
     var i = 0
     while i < args.count {
@@ -136,6 +147,9 @@ func runLive(_ args: [String]) -> Never {
         case "-q":
             i += 1
             if i < args.count, let v = Double(args[i]) { quality = v }
+        case "--stall-seconds":
+            i += 1
+            if i < args.count, let v = Double(args[i]), v >= 0 { stallSeconds = v }
         default:
             break
         }
@@ -202,12 +216,7 @@ func runLive(_ args: [String]) -> Never {
         let queue = DispatchQueue(label: "deskcam.live.frames")
         output.setSampleBufferDelegate(delegate, queue: queue)
 
-        session.startRunning()
-        state.lock.lock()
-        state.running = true
-        state.lock.unlock()
-
-        do {
+        func applyFormat() throws {
             try device.lockForConfiguration()
             device.activeFormat = format
             if let range = format.videoSupportedFrameRateRanges.max(by: {
@@ -217,6 +226,15 @@ func runLive(_ args: [String]) -> Never {
                 device.activeVideoMaxFrameDuration = range.minFrameDuration
             }
             device.unlockForConfiguration()
+        }
+
+        session.startRunning()
+        state.lock.lock()
+        state.running = true
+        state.lock.unlock()
+
+        do {
+            try applyFormat()
         } catch {
             session.stopRunning()
             fail("deskcam-capture live: format error: \(error)")
@@ -247,13 +265,56 @@ func runLive(_ args: [String]) -> Never {
                 }
             } else {
                 session.startRunning()
+                try? applyFormat()
                 note("deskcam-capture live: resumed")
             }
             state.lock.lock()
             state.paused = wantPause
+            // Give a resumed (or freshly paused) session a full grace period
+            // before the watchdog judges it.
+            state.lastFrameAt = Date()
             state.lock.unlock()
         }
         timer.resume()
+
+        // Watchdog: an AVCaptureSession can stop delivering frames without
+        // any error (observed after a couple of days: the helper kept logging
+        // "resumed" while live.jpg never changed again). If a running,
+        // unpaused session writes nothing for stallSeconds, stop and restart
+        // the session rather than stay dark forever.
+        if stallSeconds > 0 {
+            let watchdog = DispatchSource.makeTimerSource(queue: control)
+            watchdog.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+            watchdog.setEventHandler {
+                state.lock.lock()
+                let paused = state.paused
+                let last = state.lastFrameAt
+                let running = state.running
+                state.lock.unlock()
+                if paused || !running { return }
+                let age = Date().timeIntervalSince(last)
+                if age < stallSeconds { return }
+                state.lock.lock()
+                state.restarts += 1
+                let n = state.restarts
+                state.lock.unlock()
+                note(
+                    "deskcam-capture live: no frame for \(Int(age))s — restarting session (restart \(n))"
+                )
+                session.stopRunning()
+                session.startRunning()
+                do {
+                    try applyFormat()
+                } catch {
+                    note("deskcam-capture live: format error on restart: \(error)")
+                }
+                state.lock.lock()
+                state.lastFrameAt = Date()
+                state.lock.unlock()
+            }
+            watchdog.resume()
+            liveTimerSources.append(watchdog)
+        }
 
         // Stop cleanly on SIGTERM/SIGINT so launchd restarts leave no stale device.
         signal(SIGTERM, SIG_IGN)
@@ -275,6 +336,7 @@ func runLive(_ args: [String]) -> Never {
 }
 
 var signalSources: [DispatchSourceSignal] = []
+var liveTimerSources: [DispatchSourceTimer] = []
 
 if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "live" {
     runLive(Array(CommandLine.arguments.dropFirst(2)))

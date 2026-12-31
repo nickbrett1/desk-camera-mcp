@@ -117,6 +117,7 @@ def test_http_healthz_and_stats(app_service):
         assert "total_bytes" in stats
         assert "oldest_captured_at" in stats
         assert "newest_captured_at" in stats
+        assert set(stats["live"]) == {"fresh", "age_seconds", "paused", "stalled"}
 
 
 def test_gallery_page_and_delete(app_service):

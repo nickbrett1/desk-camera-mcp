@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -100,6 +101,35 @@ def test_stats(service: DeskCameraService):
     assert stats["oldest_captured_at"]
     assert stats["newest_captured_at"]
     assert stats["uptime_seconds"] >= 0
+    assert set(stats["live"]) == {"fresh", "age_seconds", "paused", "stalled"}
+
+
+def test_live_status_reports_a_wedged_helper_as_stalled(service: DeskCameraService):
+    live = service.config.live_file
+    # Paused and no file: that is the expected idle state, not a stall.
+    service.live_idle()
+    assert service.live_status() == {
+        "fresh": False,
+        "age_seconds": None,
+        "paused": True,
+        "stalled": False,
+    }
+    # A viewer is watching (helper unpaused) but live.jpg is stale -> stalled.
+    token = service.live_viewer_joined()
+    live.write_bytes(b"\xff\xd8\xffLIVE")
+    old = time.time() - 60
+    os.utime(live, (old, old))
+    status = service.live_status()
+    assert status["fresh"] is False
+    assert status["paused"] is False
+    assert status["stalled"] is True
+    assert status["age_seconds"] >= 59
+    # A freshly written frame clears the alarm.
+    live.write_bytes(b"\xff\xd8\xffLIVE")
+    status = service.live_status()
+    assert status["fresh"] is True
+    assert status["stalled"] is False
+    service.live_viewer_left(token)
 
 
 def test_live_helper_idle_paused_until_a_viewer_connects(service: DeskCameraService):

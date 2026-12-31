@@ -348,6 +348,30 @@ class DeskCameraService:
             raise FileNotFoundError(f"frame file missing: {path}")
         return path.read_bytes()
 
+    def live_status(self) -> dict[str, Any]:
+        """Health of the live-capture helper as seen from the server.
+
+        ``stalled`` is the interesting flag: the helper is not paused (so it
+        is supposed to be streaming) yet ``live.jpg`` is missing or older than
+        ``LIVE_FRESH_SECONDS`` — i.e. the session wedged.
+        """
+        path = self.config.live_file
+        age: float | None = None
+        fresh = False
+        try:
+            st = path.stat()
+            age = round(max(0.0, time.time() - st.st_mtime), 3)
+            fresh = st.st_size > 0 and age <= LIVE_FRESH_SECONDS
+        except OSError:
+            pass
+        paused = self.config.live_pause.exists()
+        return {
+            "fresh": fresh,
+            "age_seconds": age,
+            "paused": paused,
+            "stalled": (not paused) and not fresh,
+        }
+
     def stats(self) -> dict[str, Any]:
         data = self.store.stats()
         data.update(
@@ -356,6 +380,7 @@ class DeskCameraService:
                 "max_age_days": self.store.max_age_days,
                 "uptime_seconds": round(time.time() - self.started_at, 3),
                 "version": __version__,
+                "live": self.live_status(),
             }
         )
         return data

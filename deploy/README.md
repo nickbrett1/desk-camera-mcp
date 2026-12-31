@@ -87,9 +87,18 @@ you point `DESK_CAMERA_IMAGESNAP` back at it and re-bootstrap the helper.
 `/api/live.mjpg` streams it as MJPEG. Still captures coordinate with it via
 `.live-pause` / `.live-paused` (helper stops its session, server captures,
 helper resumes), so the camera is never opened by two processes at once.
-Check `launchctl print gui/$(id -u)/com.nick.desk-camera-live` and
+Check `launchctl print gui/$(id -u)/com.nick.desk-camera-live`,
 `stat -f %m ~/.local/share/desk-camera/live.jpg` (should change many times a
-second) if the live view ever goes dark.
+second), and `curl -s http://100.77.144.14:8012/stats` (`live.stalled` should
+be false when someone is watching) if the live view ever goes dark.
+
+The helper has a watchdog: an unpaused session that writes no frame for 10 s
+(`--stall-seconds`, 0 disables) is logged as
+`no frame for Ns — restarting session` and restarted. If it still goes dark,
+`launchctl kickstart -k gui/$(id -u)/com.nick.desk-camera-live` clears a
+wedged camera; a still capture that hangs (`timed out waiting for the photo`)
+means the same thing. Rebuilding the binary changes its cdhash, so the Camera
+toggle in System Settings must be re-done after any rebuild (see TCC above).
 
 ## MCPHub (on ryzen)
 
