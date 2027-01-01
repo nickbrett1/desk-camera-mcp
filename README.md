@@ -43,8 +43,8 @@ past images.
 | Route | Purpose |
 |-------|---------|
 | `GET /healthz` | `{"status":"ok"}` |
-| `GET /stats` | frame count, total bytes, oldest/newest `captured_at`, retention cap, uptime, and `live` (`fresh`, `age_seconds`, `paused`, `stalled` — the live-helper health) — drives a Homepage `customapi` widget |
-| `GET /` | viewer gallery: camera cards for overhead + Kiyo (latest snapshot, per-camera Capture button, available/busy/absent status), overhead live view with Expand button, frames grouped by **source camera** into collapsible sections, each with its own collapsible local-day folders, and an in-page frame viewer with a Close button (so it works in the standalone web app with no browser back button) |
+| `GET /stats` | frame count, total bytes, oldest/newest `captured_at`, retention cap, uptime, `live` and `live_kiyo` (`fresh`, `age_seconds`, `paused`, `stalled` — each live-helper's health) — drives a Homepage `customapi` widget |
+| `GET /` | viewer gallery: a live-view panel for **both** cameras side by side (overhead + Kiyo: MJPEG stream, Expand button, Pause/Resume, Capture button, available/busy/absent status), and **all** stills below grouped by **source camera** into collapsible sections, each with its own collapsible local-day folders, plus an in-page frame viewer with a Close button (so it works in the standalone web app with no browser back button) |
 | `GET /frames/<id>.jpg` | the JPEG |
 | `GET /theme.css` | the house design-language theme (`@nb/theme`, lifted verbatim from `ui-registry`) |
 | `POST /api/frames/<id>/delete` | delete row + file |
@@ -52,7 +52,8 @@ past images.
 | `POST /api/capture/kiyo` | capture a frame now from the Kiyo camera (same path as `capture_kiyo_image`); returns 502 with a clear `error` if absent/busy/shutter-closed |
 | `GET /api/cameras` | per-camera status (`available`/`busy`/`absent`/`unknown`) and latest frame metadata |
 | `GET /api/preview.jpg` | live-view frame: latest frame from the live helper if fresh, else a one-shot capture; never stored; `no-store`, `X-Captured-At` |
-| `GET /api/live.mjpg` | live-view stream: multipart MJPEG fed by the live helper (~15 fps) |
+| `GET /api/live.mjpg` | overhead live-view stream: multipart MJPEG fed by the overhead live helper (~15 fps) |
+| `GET /api/live/kiyo.mjpg` | Kiyo live-view stream: multipart MJPEG fed by the Kiyo live helper (~15 fps) |
 | `GET /apple-touch-icon.png`, `/icon.png` | generated app icon |
 | `/mcp` | MCP streamable-http endpoint |
 
@@ -76,6 +77,7 @@ past images.
 | `DESK_CAMERA_KIYO_MAX_SIZE` | `1920x1080` | resolution cap passed as `-s` on the direct path (the plist pins `-s 1920x1080`) |
 | `DESK_CAMERA_KIYO_ROTATE_180` | `1` | rotate Kiyo frames 180° before saving (the Kiyo hangs inverted on its magic arm); set `false` to disable |
 | `DESK_CAMERA_KIYO_CAPTURE_REQUEST` | `<data_dir>/.capture-request-kiyo` | request file for the Kiyo helper job |
+| `DESK_CAMERA_KIYO_LIVE_FILE` | `<data_dir>/kiyo-live.jpg` | Kiyo live helper's JPEG output (pause/ack flags are `.kiyo-live-pause` / `.kiyo-live-paused`) |
 | `DESK_CAMERA_KIYO_BLACK_MAX_LUMA` | `16` | max-luminance threshold (0–255) for the privacy-shutter black-frame check; 0 disables |
 | `DESK_CAMERA_DEVICES_HELPER` | `~/.local/share/desk-camera/bin/deskcam-devices` | status helper (enumerates AVFoundation devices, no TCC needed) |
 
@@ -97,23 +99,35 @@ swap.
 
 ### Live view (MJPEG, separate LaunchAgent)
 
-The gallery's Live view is **not** a poll of the still-capture path (one still
-takes ~4.4 s, which is why it looked like 0.2 fps). Instead
-`deploy/com.nick.desk-camera-live.plist` (`com.nick.desk-camera-live`) runs
-`deskcam-capture live`, a persistent `AVCaptureVideoDataOutput` session that
-writes a 1280x720 JPEG frame to `~/.local/share/desk-camera/live.jpg` ~15 times
-a second (oriented 180°). The server streams that file as `multipart/x-mixed-replace`
-on `/api/live.mjpg`, which is what the gallery `<img>` renders — one connection,
-same approach as ustreamer on the Brio.
+The gallery's two Live views are **not** a poll of the still-capture path (one
+still takes ~4.4 s, which is why it looked like 0.2 fps). Instead two
+LaunchAgents run `deskcam-capture live`, a persistent `AVCaptureVideoDataOutput`
+session per camera:
+
+- `deploy/com.nick.desk-camera-live.plist` (`com.nick.desk-camera-live`):
+  overhead `UVC Camera`, 1280x720 JPEG frames to `~/.local/share/desk-camera/live.jpg`
+  ~15 times a second (oriented 180°), streamed on `/api/live.mjpg`.
+- `deploy/com.nick.desk-camera-live-kiyo.plist` (`com.nick.desk-camera-live-kiyo`):
+  Razer Kiyo Pro Ultra, 1920x1080 JPEG frames to
+  `~/.local/share/desk-camera/kiyo-live.jpg` ~15 times a second (oriented 180°,
+  matching the still-capture default), streamed on `/api/live/kiyo.mjpg`.
+
+Both run the same TCC-granted `deskcam-capture` binary (no new Camera grant
+needed). The server serves each file as `multipart/x-mixed-replace`, which is
+what the gallery `<img>` renders — one connection per camera, same approach as
+ustreamer on the Brio. Each camera has its **own** pause flag/ack pair
+(`.live-pause`/`.live-paused` and `.kiyo-live-pause`/`.kiyo-live-paused`) and
+its own viewer leases, so pausing or leaving one panel never pauses the other.
 
 The helper streams **only while someone is watching**. The pause flag
-(`.live-pause`) is the helper's off switch: `DeskCameraService` holds it set
-when there are no live viewers (server start — `live_idle()` — and after the
-last `/api/live.mjpg` connection closes) or while a still capture is in
-flight, and clears it the moment a viewer connects. While paused the helper
-stops its `AVCaptureSession` (camera released, ~0 CPU); connecting to
-`/api/live.mjpg` resumes it within ~2 s, and MCP `capture_image` still works
-unchanged because the device is already free.
+(`.live-pause` / `.kiyo-live-pause`) is each helper's off switch:
+`DeskCameraService` holds it set when there are no live viewers for that
+camera (server start — `live_idle()` — and after the last stream connection
+closes) or while a still capture for that camera is in flight, and clears it
+the moment a viewer connects. While paused the helper stops its
+`AVCaptureSession` (camera released, ~0 CPU); connecting resumes it within
+~2 s, and MCP `capture_image` / `capture_kiyo_image` still work unchanged
+because the device is already free.
 
 A viewer holds a **lease** rather than trusting the stream's `finally`: every
 served frame calls `live_viewer_touch`, and the server's reaper thread
@@ -129,24 +143,25 @@ it logs `no frame for Ns — exiting so launchd restarts the helper` and exits
 so `KeepAlive` respawns a fresh process (restarting the session in-process
 fails to reacquire the device with `-11814 Cannot Record`; a fresh process
 works). Without it a stalled session stayed dark indefinitely while still
-logging `resumed` on every viewer. `/stats` exposes the same signal as `live: {fresh, age_seconds,
-paused, stalled}` — `stalled` is true when the helper is unpaused but
-`live.jpg` is missing or older than 3 s.
+logging `resumed` on every viewer. `/stats` exposes the same signal as `live` / `live_kiyo`:
+`{fresh, age_seconds, paused, stalled}` — `stalled` is true when that helper
+is unpaused but its JPEG is missing or older than 3 s.
 
 Still captures need the camera exclusively, so `DeskCameraService` writes
-`.live-pause`, waits for the helper's `.live-paused` ack (the helper stops its
-session and releases the device), runs the capture, then removes `.live-pause`
-and the helper resumes — unless no one is watching, in which case the pause
-stays set. If the helper is not running (Linux/tests, or the LaunchAgent is
+that camera's pause flag, waits for the helper's ack (the helper stops its
+session and releases the device), runs the capture, then removes the flag and
+the helper resumes — unless no one is watching that camera, in which case the
+pause stays set. If the helper is not running (Linux/tests, or the LaunchAgent is
 not installed), `/api/preview.jpg` falls back to the old one-shot capture and
 the pause step is a no-op.
 
 ### Second camera: Razer Kiyo Pro Ultra (optional)
 
 `capture_kiyo_image` captures a still from the face/eye-level Razer Kiyo Pro
-Ultra (on the Mac Studio's Dell monitor hub, eventually on a magic arm). It is
-on demand only — there is no live stream for it — and deliberately a **separate
-tool** so an agent allowlist can include one camera without the other.
+Ultra (on the Mac Studio's Dell monitor hub, eventually on a magic arm). It
+has its own live view (`com.nick.desk-camera-live-kiyo`, `/api/live/kiyo.mjpg`)
+and is deliberately a **separate tool** so an agent allowlist can include one
+camera without the other.
 
 - Selected by AVFoundation name (`Razer Kiyo Pro Ultra`, or a uniqueID set in
   `DESK_CAMERA_KIYO_DEVICE`), never by device index (indices shift as USB

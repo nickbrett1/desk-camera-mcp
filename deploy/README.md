@@ -19,12 +19,15 @@ curl -fsSL https://github.com/nickbrett1/desk-camera-mcp/releases/latest/downloa
   -o "$dir/fetch-launch.sh" && chmod +x "$dir/fetch-launch.sh"
 cp deploy/com.nick.desk-camera-mcp.plist deploy/com.nick.desk-camera-capture.plist \
    deploy/com.nick.desk-camera-capture-kiyo.plist \
-   deploy/com.nick.desk-camera-live.plist ~/Library/LaunchAgents/
+   deploy/com.nick.desk-camera-live.plist \
+   deploy/com.nick.desk-camera-live-kiyo.plist ~/Library/LaunchAgents/
 plutil -lint ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist \
   ~/Library/LaunchAgents/com.nick.desk-camera-capture.plist \
   ~/Library/LaunchAgents/com.nick.desk-camera-capture-kiyo.plist \
-  ~/Library/LaunchAgents/com.nick.desk-camera-live.plist
+  ~/Library/LaunchAgents/com.nick.desk-camera-live.plist \
+  ~/Library/LaunchAgents/com.nick.desk-camera-live-kiyo.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-live.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-live-kiyo.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-capture.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-capture-kiyo.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist
@@ -96,14 +99,23 @@ fetch-launch version swap.
 The pre-4K setup (plain `/opt/homebrew/bin/imagesnap`) still works at 1080p if
 you point `DESK_CAMERA_IMAGESNAP` back at it and re-bootstrap the helper.
 
-### Live view (`com.nick.desk-camera-live`)
+### Live view (`com.nick.desk-camera-live` + `com.nick.desk-camera-live-kiyo`)
 
 `deskcam-capture live` is the same binary in long-running mode: it keeps an
-`AVCaptureVideoDataOutput` session open, writing 1280x720 JPEG frames to
-`~/.local/share/desk-camera/live.jpg` ~15×/s (rotated 180°). The server's
-`/api/live.mjpg` streams it as MJPEG. Still captures coordinate with it via
-`.live-pause` / `.live-paused` (helper stops its session, server captures,
-helper resumes), so the camera is never opened by two processes at once.
+`AVCaptureVideoDataOutput` session open, writing JPEG frames ~15×/s (rotated
+180°). Two LaunchAgents run it, one per camera:
+
+- `com.nick.desk-camera-live`: overhead `UVC Camera`, 1280x720 →
+  `~/.local/share/desk-camera/live.jpg`, streamed as `/api/live.mjpg`.
+- `com.nick.desk-camera-live-kiyo`: `Razer Kiyo Pro Ultra`, 1920x1080 →
+  `~/.local/share/desk-camera/kiyo-live.jpg`, streamed as `/api/live/kiyo.mjpg`.
+
+Both use the same TCC-granted binary path, so adding the Kiyo live job needs no
+Camera permission approval. Each coordinates with its own still captures via
+its own pause/ack files (`.live-pause`/`.live-paused` for overhead,
+`.kiyo-live-pause`/`.kiyo-live-paused` for the Kiyo: helper stops its session,
+server captures, helper resumes), so a camera is never opened by two processes
+at once and pausing one never pauses the other.
 Check `launchctl print gui/$(id -u)/com.nick.desk-camera-live`,
 `stat -f %m ~/.local/share/desk-camera/live.jpg` (should change many times a
 second), and `curl -s http://100.77.144.14:8012/stats` (`live.stalled` should

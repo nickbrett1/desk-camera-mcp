@@ -102,6 +102,24 @@ class Config:
         return self.data_dir / ".live-paused"
 
     @property
+    def kiyo_live_file(self) -> Path:
+        """Latest JPEG frame from the Kiyo live-capture helper."""
+        return Path(
+            os.environ.get("DESK_CAMERA_KIYO_LIVE_FILE")
+            or self.data_dir / "kiyo-live.jpg"
+        )
+
+    @property
+    def kiyo_live_pause(self) -> Path:
+        """Pause flag read by the Kiyo live helper."""
+        return self.data_dir / ".kiyo-live-pause"
+
+    @property
+    def kiyo_live_paused(self) -> Path:
+        """Ack file the Kiyo live helper writes (epoch seconds) once paused."""
+        return self.data_dir / ".kiyo-live-paused"
+
+    @property
     def capture_request(self) -> Path:
         """File the launchctl capture helper reads its destination path from."""
         raw = os.environ.get("DESK_CAMERA_CAPTURE_REQUEST")

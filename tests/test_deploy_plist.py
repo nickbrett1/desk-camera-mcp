@@ -62,3 +62,28 @@ def test_kiyo_capture_plist_selects_device_by_name_at_1080p():
     # never a device index
     assert "-i" not in script
     assert data["RunAtLoad"] is False
+
+
+KIYO_LIVE_PLIST = (
+    Path(__file__).resolve().parent.parent
+    / "deploy"
+    / "com.nick.desk-camera-live-kiyo.plist"
+)
+
+
+def test_kiyo_live_plist_runs_the_shared_binary_for_the_kiyo_at_1080p():
+    with KIYO_LIVE_PLIST.open("rb") as f:
+        data = plistlib.load(f)
+    assert data["Label"] == "com.nick.desk-camera-live-kiyo"
+    args = data["ProgramArguments"]
+    # Same TCC-granted binary as the overhead helper, in live mode.
+    assert args[0].endswith("/.local/share/desk-camera/bin/deskcam-capture")
+    assert args[1] == "live"
+    assert args[args.index("-d") + 1] == "Razer Kiyo Pro Ultra"
+    assert args[args.index("-o") + 1].endswith("/kiyo-live.jpg")
+    assert args[args.index("-p") + 1].endswith("/.kiyo-live-pause")
+    assert args[args.index("-a") + 1].endswith("/.kiyo-live-paused")
+    assert args[args.index("-s") + 1] == "1920x1080"
+    assert data["RunAtLoad"] is True
+    assert data["KeepAlive"] is True
+    assert data["StandardErrorPath"].endswith("/kiyo-live-stderr.log")

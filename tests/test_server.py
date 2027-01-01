@@ -357,3 +357,54 @@ def test_cameras_endpoint_and_gallery_shows_both_cameras(app_service, monkeypatc
         r = client.post("/api/capture/kiyo")
         assert r.status_code == 200
         assert r.json()["camera"] == "kiyo"
+
+
+def test_gallery_shows_a_live_panel_for_each_camera_with_stills_only_below(
+    app_service: DeskCameraService,
+):
+    frame = app_service.capture_image(label="desk shot")
+    kiyo = app_service.capture_kiyo_image(label="face shot")
+    app = create_http_app(app_service)
+    with TestClient(app) as client:
+        page = client.get("/").text
+    live_html = page.split('<div class="lives">', 1)[1].split('<div id="frames">', 1)[0]
+    frames_html = page.split('<div id="frames">', 1)[1]
+    # Both cameras get their own live panel with stream, pause, expand, status
+    # pill and capture button.
+    for cam, suffix in (("overhead", ""), ("kiyo", "-kiyo")):
+        assert f'id="live-panel-{cam}"' in live_html
+        assert f'id="live{suffix}"' in live_html
+        assert f'id="live-status{suffix}"' in live_html
+        assert f'id="live-dot{suffix}"' in live_html
+        assert f'id="live-toggle{suffix}"' in live_html
+        assert f'id="live-expand{suffix}"' in live_html
+        assert f'id="status-{cam}"' in live_html
+    assert 'id="capture"' in live_html and 'id="capture-kiyo"' in live_html
+    assert "/api/live.mjpg" in page
+    assert "/api/live/kiyo.mjpg" in page
+    # He wants all stills in the camera-grouped folders below, not as
+    # snapshot thumbnails up in the live panels.
+    assert "/frames/" not in live_html
+    assert frame["id"] not in live_html
+    assert kiyo["id"] not in live_html
+    assert frame["id"] in frames_html
+    assert kiyo["id"] in frames_html
+
+
+def test_live_endpoints_for_both_cameras_are_routed(app_service):
+    app = create_http_app(app_service)
+    paths = {getattr(r, "path", "") for r in app.routes}
+    assert "/api/live.mjpg" in paths
+    assert "/api/live/kiyo.mjpg" in paths
+
+    app_service.config.kiyo_live_file.write_bytes(b"\xff\xd8\xffKIYO")
+    with TestClient(app) as client:
+        r = client.get("/stats")
+        assert r.status_code == 200
+        stats = r.json()
+        assert "live_kiyo" in stats
+        assert set(stats["live_kiyo"]) == {"fresh", "age_seconds", "paused", "stalled"}
+        # A kiyo viewer lease powers the kiyo pause flag only.
+        app_service.live_idle()
+        assert app_service.config.kiyo_live_pause.exists()
+        assert app_service.config.live_pause.exists()

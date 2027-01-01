@@ -11,7 +11,8 @@ HTTP routes on the same listener as ``/mcp``:
 * ``POST /api/frames/{id}/delete`` — delete row + file (used by the gallery)
 * ``POST /api/capture`` — capture a new frame now (the gallery's Capture button)
 * ``GET /api/preview.jpg`` — live view: one fresh frame, never stored
-* ``GET /api/live.mjpg`` — live view: MJPEG stream from the live-capture helper
+* ``GET /api/live.mjpg`` — live view (overhead): MJPEG stream from the live helper
+* ``GET /api/live/kiyo.mjpg`` — live view (Kiyo): MJPEG stream from the Kiyo helper
 """
 
 from __future__ import annotations
@@ -162,45 +163,53 @@ def build_mcp(service: DeskCameraService) -> FastMCP:
 _STATUS_PILL = {"available": "ok", "busy": "warn", "absent": "bad"}
 
 
-def _camera_card(
+_EXPAND_ICONS = (
+    '<svg class="icon-expand" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
+    '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    '<svg class="icon-collapse" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
+    '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+)
+
+
+def _live_panel(
     key: str,
     spec: dict[str, Any],
     *,
+    title: str,
+    suffix: str,
     button_id: str,
     button_label: str,
-    on_click: str,
 ) -> str:
+    """One camera's live-view card: stream, status pill, Pause, Capture.
+
+    No still snapshot here: every still lives in the camera-grouped day
+    folders below the live panels. The live stream itself is requested by
+    the page's script (see makeLive), so nothing is streamed until JS runs.
+    """
     status = str(spec.get("status") or "unknown")
     cls = _STATUS_PILL.get(status, "")
     pill_class = f"pill {cls}".strip()
     device = html.escape(str(spec.get("device") or ""))
-    label = html.escape(str(spec.get("label") or key))
-    latest = spec.get("latest")
-    if latest:
-        fid = html.escape(str(latest.get("id") or ""), quote=True)
-        captured = html.escape(str(latest.get("captured_at") or ""))
-        flabel = html.escape(str(latest.get("label") or ""))
-        snapshot = (
-            f'<a href="/frames/{fid}.jpg" onclick="return openViewer(event, \'{fid}\')">'
-            f'<img src="/frames/{fid}.jpg" alt="{flabel or fid}" loading="lazy"></a>'
-        )
-        meta = (
-            f'<time class="when" datetime="{captured}">{captured}</time>'
-            f'<div class="label">{flabel}</div>'
-        )
-    else:
-        snapshot = '<div class="cam-empty hint">No snapshot yet</div>'
-        meta = ""
+    cam = html.escape(key, quote=True)
     return f"""
-  <div class="card cam" data-camera="{html.escape(key)}">
-    <div class="cam-head">
-      <span class="micro">{label}</span>
-      <span class="{pill_class}" id="status-{html.escape(key)}">{html.escape(status)}</span>
+  <div class="card live" id="live-panel-{cam}" data-camera="{cam}">
+    <div class="live-head">
+      <span class="live-dot" id="live-dot{suffix}"></span>
+      <span class="micro">{html.escape(title)}</span>
+      <span class="{pill_class}" id="status-{cam}">{html.escape(status)}</span>
     </div>
-    <div class="cam-device hint num">{device}</div>
-    <div class="cam-stage">{snapshot}</div>
-    <div class="cam-meta">{meta}</div>
-    <button id="{button_id}" class="btn primary" onclick="{on_click}">{button_label}</button>
+    <div class="live-stage">
+      <img id="live{suffix}" alt="Live view: {html.escape(title)}">
+      <button id="live-expand{suffix}" class="live-expand" type="button" aria-label="Full screen" title="Full screen">{_EXPAND_ICONS}</button>
+    </div>
+    <div class="live-foot">
+      <span id="live-status{suffix}" class="live-status hint">starting…</span>
+      <button id="live-toggle{suffix}" class="btn" type="button">Pause</button>
+      <button id="{button_id}" class="btn primary" type="button">{button_label}</button>
+    </div>
+    <div class="live-device hint num">{device}</div>
   </div>"""
 
 
@@ -261,21 +270,23 @@ def _gallery_html(service: DeskCameraService) -> str:
         else '<p class="hint">No frames captured yet.</p>'
     )
     cameras = service.cameras()
-    camera_cards = "".join(
+    live_panels = "".join(
         [
-            _camera_card(
+            _live_panel(
                 "overhead",
                 cameras["overhead"],
+                title="Overhead live view",
+                suffix="",
                 button_id="capture",
                 button_label="Capture overhead",
-                on_click="shoot()",
             ),
-            _camera_card(
+            _live_panel(
                 "kiyo",
                 cameras["kiyo"],
+                title="Kiyo live view",
+                suffix="-kiyo",
                 button_id="capture-kiyo",
                 button_label="Capture Kiyo",
-                on_click="shootKiyo()",
             ),
         ]
     )
@@ -297,11 +308,16 @@ def _gallery_html(service: DeskCameraService) -> str:
   body {{ padding: calc(14px + var(--safe-top)) calc(14px + var(--safe-right)) calc(28px + var(--safe-bottom)) calc(14px + var(--safe-left)); }}
   .top {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }}
   .top h1 {{ margin: 0; }}
-  .live {{ padding: 10px; margin-bottom: 14px; max-width: 720px; }}
-  .live-head {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }}
+  /* Two live panels side by side (overhead + Kiyo); they wrap on narrow screens. */
+  .lives {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 14px; }}
+  .live {{ padding: 10px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }}
+  .live-head {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }}
+  .live-head .micro {{ flex: 1; }}
   .live-dot {{ width: 7px; height: 7px; border-radius: 50%; background: var(--bad); }}
   .live-dot.paused {{ background: var(--neutral); }}
+  .live-foot {{ display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }}
   .live-status {{ flex: 1; min-width: 0; }}
+  .live-device {{ overflow-wrap: anywhere; }}
   .live-stage {{ background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }}
   /* Expanded (CSS fallback when the Fullscreen API is unavailable, e.g. iOS Safari) */
   .live.expanded {{ position: fixed; inset: 0; z-index: 1000; max-width: none; margin: 0; border-radius: 0; border: 0; background: var(--bg); display: flex; flex-direction: column; padding: calc(10px + var(--safe-top)) calc(10px + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(10px + var(--safe-left)); }}
@@ -352,16 +368,6 @@ def _gallery_html(service: DeskCameraService) -> str:
   .note {{ color: var(--ink-dim); }}
   .size {{ margin-bottom: 4px; }}
   .meta .btn {{ align-self: flex-start; }}
-  .cameras {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 14px; }}
-  .cam {{ padding: 10px; display: flex; flex-direction: column; gap: 6px; max-width: 560px; }}
-  .cam-head {{ display: flex; align-items: center; gap: 8px; }}
-  .cam-head .micro {{ flex: 1; }}
-  .cam-device {{ overflow-wrap: anywhere; }}
-  .cam-stage {{ background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }}
-  .cam-stage img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
-  .cam-empty {{ padding: 12px; }}
-  .cam-meta {{ min-height: 18px; display: flex; flex-direction: column; gap: 2px; }}
-  .cam .btn {{ align-self: flex-start; }}
 </style>
 </head>
 <body>
@@ -369,22 +375,7 @@ def _gallery_html(service: DeskCameraService) -> str:
 <h1 class="lede">desk-camera</h1>
 <span class="pill info" id="count">{len(frames)} frames</span>
 </div>
-<div class="cameras">{camera_cards}
-</div>
-<div class="card live">
-  <div class="live-head">
-    <span class="live-dot" id="live-dot"></span>
-    <span class="micro">Overhead live view</span>
-    <span id="live-status" class="live-status hint">starting…</span>
-    <button id="live-toggle" class="btn" onclick="toggleLive()">Pause</button>
-  </div>
-  <div class="live-stage">
-    <img id="live" alt="Live view of the desk">
-    <button id="live-expand" class="live-expand" onclick="toggleExpand()" aria-label="Full screen" title="Full screen">
-      <svg class="icon-expand" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <svg class="icon-collapse" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    </button>
-  </div>
+<div class="lives">{live_panels}
 </div>
 <div id="frames">{body}
 </div>
@@ -497,70 +488,92 @@ groupDays();
 renderTimes();
 setInterval(renderTimes, 30000);
 
-let liveOn = true;
-const liveImg = document.getElementById('live');
-const liveStatus = document.getElementById('live-status');
-const liveDot = document.getElementById('live-dot');
-const liveToggle = document.getElementById('live-toggle');
-
-// The persistent live-capture helper (com.nick.desk-camera-live) writes JPEG
-// frames continuously; the server fans them out as one MJPEG stream, so the
-// browser only holds one connection instead of polling a new still each time.
-function startLive() {{
-  liveStatus.textContent = 'streaming…';
-  liveImg.src = '/api/live.mjpg?t=' + Date.now();
+// One controller per camera's live panel. The persistent live-capture
+// helpers (com.nick.desk-camera-live for overhead, ...-live-kiyo for the
+// Kiyo) write JPEG frames continuously; the server fans each out as its own
+// MJPEG stream, so the browser holds one connection per camera instead of
+// polling a new still each time. Each panel pauses/expands independently.
+function makeLive(opts) {{
+  const img = document.getElementById(opts.img);
+  const status = document.getElementById(opts.status);
+  const dot = document.getElementById(opts.dot);
+  const toggle = document.getElementById(opts.toggle);
+  const expand = document.getElementById(opts.expand);
+  const panel = document.getElementById(opts.panel);
+  const ctrl = {{camera: opts.camera, stream: opts.stream, img, status, dot, toggle, expand, panel, on: true}};
+  ctrl.start = () => {{
+    status.textContent = 'streaming…';
+    img.src = opts.stream + '?t=' + Date.now();
+  }};
+  ctrl.stop = () => {{
+    img.removeAttribute('src');
+    status.textContent = 'paused';
+  }};
+  ctrl.togglePaused = () => {{
+    ctrl.on = !ctrl.on;
+    toggle.textContent = ctrl.on ? 'Pause' : 'Resume';
+    dot.classList.toggle('paused', !ctrl.on);
+    if (ctrl.on) ctrl.start(); else ctrl.stop();
+  }};
+  ctrl.pauseForCapture = () => {{
+    ctrl.on = false;
+    img.removeAttribute('src');
+    status.textContent = 'paused for capture…';
+    toggle.textContent = 'Resume';
+    dot.classList.add('paused');
+  }};
+  ctrl.resume = () => {{
+    ctrl.on = true;
+    toggle.textContent = 'Pause';
+    dot.classList.remove('paused');
+    ctrl.start();
+  }};
+  toggle.addEventListener('click', ctrl.togglePaused);
+  img.onerror = () => {{
+    if (!ctrl.on) return;
+    status.textContent = 'stream unavailable — retrying…';
+    img.removeAttribute('src');
+    setTimeout(() => {{ if (ctrl.on) ctrl.start(); }}, 2000);
+  }};
+  // Expand this panel to fill the screen: the Fullscreen API where available
+  // (desktop, Android Chrome) and a fixed-inset CSS fallback elsewhere (iOS
+  // Safari does not fullscreen arbitrary elements).
+  ctrl.isExpanded = () => document.fullscreenElement === panel || panel.classList.contains('expanded');
+  ctrl.syncExpandLabel = () => {{
+    const label = ctrl.isExpanded() ? 'Exit full screen' : 'Full screen';
+    expand.setAttribute('aria-label', label);
+    expand.title = label;
+  }};
+  ctrl.toggleExpand = async () => {{
+    if (document.fullscreenElement) {{ await document.exitFullscreen(); return; }}
+    if (panel.classList.contains('expanded')) {{ panel.classList.remove('expanded'); ctrl.syncExpandLabel(); return; }}
+    if (panel.requestFullscreen) {{
+      try {{ await panel.requestFullscreen(); ctrl.syncExpandLabel(); return; }} catch (e) {{}}
+    }}
+    panel.classList.add('expanded');
+    ctrl.syncExpandLabel();
+  }};
+  expand.addEventListener('click', ctrl.toggleExpand);
+  return ctrl;
 }}
-function stopLive() {{
-  liveImg.src = '';
-  liveStatus.textContent = 'paused';
-}}
-function toggleLive() {{
-  liveOn = !liveOn;
-  liveToggle.textContent = liveOn ? 'Pause' : 'Resume';
-  liveDot.classList.toggle('paused', !liveOn);
-  if (liveOn) startLive(); else stopLive();
-}}
-liveImg.onerror = () => {{
-  if (!liveOn) return;
-  liveStatus.textContent = 'stream unavailable — retrying…';
-  liveImg.src = '';
-  setTimeout(() => {{ if (liveOn) startLive(); }}, 2000);
+const liveCtrls = {{
+  overhead: makeLive({{camera: 'overhead', stream: '/api/live.mjpg', panel: 'live-panel-overhead', img: 'live', status: 'live-status', dot: 'live-dot', toggle: 'live-toggle', expand: 'live-expand'}}),
+  kiyo: makeLive({{camera: 'kiyo', stream: '/api/live/kiyo.mjpg', panel: 'live-panel-kiyo', img: 'live-kiyo', status: 'live-status-kiyo', dot: 'live-dot-kiyo', toggle: 'live-toggle-kiyo', expand: 'live-expand-kiyo'}})
 }};
-document.addEventListener('visibilitychange', () => {{
-  if (document.hidden) {{ if (liveOn) liveImg.src = ''; }}
-  else if (liveOn) startLive();
-}});
-
-// Expand the live panel to fill the screen. Uses the Fullscreen API where
-// available (desktop, Android Chrome) and a fixed-inset CSS fallback elsewhere
-// (iOS Safari does not fullscreen arbitrary elements).
-const livePanel = document.querySelector('.live');
-const liveExpand = document.getElementById('live-expand');
-function isExpanded() {{
-  return document.fullscreenElement === livePanel || livePanel.classList.contains('expanded');
-}}
-function syncExpandLabel() {{
-  const label = isExpanded() ? 'Exit full screen' : 'Full screen';
-  liveExpand.setAttribute('aria-label', label);
-  liveExpand.title = label;
-}}
-async function toggleExpand() {{
-  if (document.fullscreenElement) {{ await document.exitFullscreen(); return; }}
-  if (livePanel.classList.contains('expanded')) {{ livePanel.classList.remove('expanded'); syncExpandLabel(); return; }}
-  if (livePanel.requestFullscreen) {{
-    try {{ await livePanel.requestFullscreen(); syncExpandLabel(); return; }} catch (e) {{}}
-  }}
-  livePanel.classList.add('expanded');
-  syncExpandLabel();
-}}
-document.addEventListener('fullscreenchange', syncExpandLabel);
+document.addEventListener('fullscreenchange', () => {{ Object.values(liveCtrls).forEach(c => c.syncExpandLabel()); }});
 document.addEventListener('keydown', e => {{
-  if (e.key === 'Escape' && livePanel.classList.contains('expanded')) {{
-    livePanel.classList.remove('expanded');
-    syncExpandLabel();
-  }}
+  if (e.key === 'Escape') Object.values(liveCtrls).forEach(c => {{
+    if (c.panel.classList.contains('expanded')) {{ c.panel.classList.remove('expanded'); c.syncExpandLabel(); }}
+  }});
 }});
-startLive();
+document.addEventListener('visibilitychange', () => {{
+  Object.values(liveCtrls).forEach(c => {{
+    if (document.hidden) {{ if (c.on) c.img.removeAttribute('src'); }}
+    else if (c.on) c.start();
+  }});
+}});
+liveCtrls.overhead.start();
+liveCtrls.kiyo.start();
 
 // In-page image viewer. The standalone web app has no browser chrome/back
 // button, so a frame opens in this overlay with its own Close button; Esc,
@@ -573,7 +586,7 @@ function openViewer(ev, fid) {{
   if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button === 1)) return true;
   if (ev) ev.preventDefault();
   const link = ev && ev.currentTarget ? ev.currentTarget : null;
-  const card = link ? (link.closest('.card.frame') || link.closest('.cam')) : null;
+  const card = link ? link.closest('.card.frame') : null;
   viewerImg.src = '/frames/' + encodeURIComponent(fid) + '.jpg';
   let alt = fid;
   let meta = [];
@@ -616,9 +629,7 @@ async function shoot() {{
   const b = document.getElementById('capture');
   const label = b.textContent;
   b.disabled = true; b.textContent = 'Capturing…';
-  liveOn = false;
-  liveImg.src = '';
-  liveStatus.textContent = 'paused for capture…';
+  liveCtrls.overhead.pauseForCapture();
   try {{
     const r = await fetch('/api/capture', {{method: 'POST'}});
     if (r.ok) {{ location.reload(); return; }}
@@ -627,12 +638,13 @@ async function shoot() {{
     alert(msg);
   }} catch (e) {{ alert('capture failed: ' + e); }}
   b.disabled = false; b.textContent = label;
-  liveOn = true; liveDot.classList.remove('paused'); liveToggle.textContent = 'Pause'; startLive();
+  liveCtrls.overhead.resume();
 }}
 async function shootKiyo() {{
   const b = document.getElementById('capture-kiyo');
   const label = b.textContent;
   b.disabled = true; b.textContent = 'Capturing…';
+  liveCtrls.kiyo.pauseForCapture();
   try {{
     const r = await fetch('/api/capture/kiyo', {{method: 'POST'}});
     if (r.ok) {{ location.reload(); return; }}
@@ -641,6 +653,7 @@ async function shootKiyo() {{
     alert(msg);
   }} catch (e) {{ alert('Kiyo capture failed: ' + e); }}
   b.disabled = false; b.textContent = label;
+  liveCtrls.kiyo.resume();
   refreshCameras();
 }}
 const STATUS_CLASS_BY_STATE = {{available: 'ok', busy: 'warn', absent: 'bad'}};
@@ -734,56 +747,59 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             },
         )
 
-    async def live_stream(_request: Request) -> Response:
-        path = service.config.live_file
-        boundary = b"--frame"
+    def make_live_stream(camera: str):
+        async def live_stream(request: Request) -> Response:
+            path = service.live_file(camera)
+            boundary = b"--frame"
 
-        async def frames():
-            last_ns = -1
-            # The live helper streams only while someone is watching: the
-            # stream's lifetime is the viewer's lifetime. Each served frame
-            # renews the viewer's lease; if the client vanishes without the
-            # generator closing, the lease expires and the reaper pauses the
-            # helper (a disconnected stream's finally is not guaranteed).
-            token = await run_in_threadpool(service.live_viewer_joined)
-            try:
-                while True:
-                    if await _request.is_disconnected():
-                        break
-                    try:
-                        st = await run_in_threadpool(path.stat)
-                    except OSError:
-                        await asyncio.sleep(0.25)
-                        continue
-                    if st.st_mtime_ns == last_ns or time.time() - st.st_mtime > 3.0:
-                        await asyncio.sleep(0.02)
-                        continue
-                    try:
-                        data = await run_in_threadpool(path.read_bytes)
-                    except OSError:
-                        await asyncio.sleep(0.1)
-                        continue
-                    if not data.startswith(b"\xff\xd8\xff"):
-                        await asyncio.sleep(0.1)
-                        continue
-                    last_ns = st.st_mtime_ns
-                    service.live_viewer_touch(token)
-                    yield (
-                        boundary
-                        + b"\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                        + str(len(data)).encode()
-                        + b"\r\n\r\n"
-                        + data
-                        + b"\r\n"
-                    )
-            finally:
-                await run_in_threadpool(service.live_viewer_left, token)
+            async def frames():
+                last_ns = -1
+                # The live helper streams only while someone is watching: the
+                # stream's lifetime is the viewer's lifetime. Each served frame
+                # renews the viewer's lease; if the client vanishes without the
+                # generator closing, the lease expires and the reaper pauses the
+                # helper (a disconnected stream's finally is not guaranteed).
+                token = await run_in_threadpool(service.live_viewer_joined, camera)
+                try:
+                    while True:
+                        if await request.is_disconnected():
+                            break
+                        try:
+                            st = await run_in_threadpool(path.stat)
+                        except OSError:
+                            await asyncio.sleep(0.25)
+                            continue
+                        if st.st_mtime_ns == last_ns or time.time() - st.st_mtime > 3.0:
+                            await asyncio.sleep(0.02)
+                            continue
+                        try:
+                            data = await run_in_threadpool(path.read_bytes)
+                        except OSError:
+                            await asyncio.sleep(0.1)
+                            continue
+                        if not data.startswith(b"\xff\xd8\xff"):
+                            await asyncio.sleep(0.1)
+                            continue
+                        last_ns = st.st_mtime_ns
+                        service.live_viewer_touch(token, camera)
+                        yield (
+                            boundary
+                            + b"\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                            + str(len(data)).encode()
+                            + b"\r\n\r\n"
+                            + data
+                            + b"\r\n"
+                        )
+                finally:
+                    await run_in_threadpool(service.live_viewer_left, token, camera)
 
-        return StreamingResponse(
-            frames(),
-            media_type="multipart/x-mixed-replace; boundary=frame",
-            headers={"Cache-Control": "no-store"},
-        )
+            return StreamingResponse(
+                frames(),
+                media_type="multipart/x-mixed-replace; boundary=frame",
+                headers={"Cache-Control": "no-store"},
+            )
+
+        return live_stream
 
     async def capture_now(_request: Request) -> Response:
         try:
@@ -832,7 +848,8 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             Route("/api/capture/kiyo", capture_kiyo_now, methods=["POST"]),
             Route("/api/cameras", cameras, methods=["GET"]),
             Route("/api/preview.jpg", preview, methods=["GET"]),
-            Route("/api/live.mjpg", live_stream, methods=["GET"]),
+            Route("/api/live.mjpg", make_live_stream("overhead"), methods=["GET"]),
+            Route("/api/live/kiyo.mjpg", make_live_stream("kiyo"), methods=["GET"]),
         ]
     )
     return app

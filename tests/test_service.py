@@ -398,3 +398,75 @@ def test_capture_kiyo_black_frame_raises_privacy_shutter_error(
     assert svc.list_images() == []
     # Overhead capture is not subject to the Kiyo shutter check.
     assert make_jpeg().startswith(b"\xff\xd8\xff")
+
+
+def test_live_channels_are_independent_per_camera(service: DeskCameraService):
+    overhead_pause = service.config.live_pause
+    kiyo_pause = service.config.kiyo_live_pause
+    service.live_idle()
+    assert overhead_pause.exists() and kiyo_pause.exists()
+
+    # Watching the Kiyo only wakes the Kiyo helper; overhead stays paused.
+    kiyo_token = service.live_viewer_joined("kiyo")
+    assert not kiyo_pause.exists()
+    assert overhead_pause.exists()
+    assert service.live_viewer_count("kiyo") == 1
+    assert service.live_viewer_count() == 0
+
+    overhead_token = service.live_viewer_joined()
+    assert not overhead_pause.exists()
+    service.live_viewer_left(kiyo_token, "kiyo")
+    assert kiyo_pause.exists()
+    assert not overhead_pause.exists()
+    service.live_viewer_left(overhead_token)
+    assert overhead_pause.exists()
+
+
+def test_kiyo_live_status_and_stats(service: DeskCameraService):
+    service.live_idle()
+    stats = service.stats()
+    assert set(stats["live"]) == {"fresh", "age_seconds", "paused", "stalled"}
+    assert set(stats["live_kiyo"]) == {"fresh", "age_seconds", "paused", "stalled"}
+    assert stats["live"]["paused"] is True
+    assert stats["live_kiyo"]["paused"] is True
+
+    # A stale kiyo-live.jpg while a kiyo viewer is watching reads as stalled,
+    # without affecting the overhead status.
+    token = service.live_viewer_joined("kiyo")
+    kiyo_live = service.config.kiyo_live_file
+    kiyo_live.write_bytes(b"\xff\xd8\xffKIYO")
+    old = time.time() - 60
+    os.utime(kiyo_live, (old, old))
+    kiyo_status = service.live_status("kiyo")
+    assert kiyo_status["stalled"] is True
+    assert service.live_status("overhead")["stalled"] is False
+    service.live_reap()
+    service.live_viewer_left(token, "kiyo")
+
+
+def test_capture_kiyo_pauses_the_kiyo_live_helper_only(
+    service: DeskCameraService, monkeypatch
+):
+    pause = service.config.kiyo_live_pause
+    overhead_pause = service.config.live_pause
+    seen: list[tuple[bool, bool]] = []
+    real = capture_to_file
+
+    def spy(*args, **kwargs):
+        seen.append((pause.exists(), overhead_pause.exists()))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr("desk_camera_mcp.service.capture_to_file", spy)
+    # Both live helpers are streaming for a viewer.
+    service.config.kiyo_live_file.write_bytes(b"\xff\xd8\xffKIYO")
+    service.config.live_file.write_bytes(b"\xff\xd8\xffLIVE")
+    service.config.kiyo_live_paused.write_text(str(time.time() + 1000))
+    service.config.live_paused.write_text(str(time.time() + 1000))
+    service.live_viewer_joined("kiyo")
+    service.live_viewer_joined()
+    assert not pause.exists() and not overhead_pause.exists()
+
+    service.capture_kiyo_image(label="face")
+    assert seen == [(True, False)]
+    service.live_reap()  # fresh leases: both helpers resume
+    assert not pause.exists()

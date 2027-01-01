@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Persistent live-preview helper for the Razer Kiyo Pro Ultra (face/eye-level).
+
+  Same `deskcam-capture` binary in its `live` mode as the overhead helper
+  (com.nick.desk-camera-live): it holds an AVCaptureVideoDataOutput session and
+  writes the latest 1920x1080 JPEG frame atomically to kiyo-live.jpg ~15 times
+  a second (oriented 180°, since the Kiyo hangs inverted from its magic arm —
+  matching DESK_CAMERA_KIYO_ROTATE_180's default). The server serves those
+  frames as the MJPEG stream at /api/live/kiyo.mjpg and the gallery's Kiyo live
+  panel renders it.
+
+  It is the SAME binary path as the overhead helper, so it inherits the
+  existing TCC Camera grant with no new approval. A separate LaunchAgent so
+  the two cameras never share a session: pausing one (for a still capture or
+  because nobody is watching that panel) leaves the other streaming.
+
+  Coordination with the server: .kiyo-live-pause is the off switch. The server
+  keeps it set while nobody is watching /api/live/kiyo.mjpg and while a Kiyo
+  still capture is in flight; this job stops its session, writes the epoch to
+  .kiyo-live-paused, and resumes when the flag is removed.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nick.desk-camera-live-kiyo</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/nick/.local/share/desk-camera/bin/deskcam-capture</string>
+    <string>live</string>
+    <string>-d</string>
+    <string>Razer Kiyo Pro Ultra</string>
+    <string>-o</string>
+    <string>/Users/nick/.local/share/desk-camera/kiyo-live.jpg</string>
+    <string>-p</string>
+    <string>/Users/nick/.local/share/desk-camera/.kiyo-live-pause</string>
+    <string>-a</string>
+    <string>/Users/nick/.local/share/desk-camera/.kiyo-live-paused</string>
+    <string>-s</string>
+    <string>1920x1080</string>
+    <string>--fps</string>
+    <string>15</string>
+    <string>-q</string>
+    <string>0.55</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+
+  <key>StandardOutPath</key>
+  <string>/Users/nick/.local/share/desk-camera/kiyo-live-stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/nick/.local/share/desk-camera/kiyo-live-stderr.log</string>
+</dict>
+</plist>

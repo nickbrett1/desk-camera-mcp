@@ -53,6 +53,22 @@ def _check_text(name: str, value: str | None, max_len: int) -> str | None:
     return value
 
 
+# The cameras with a persistent live-view helper, each with its own output
+# file and pause/ack handshake files. The first is the default for the
+# single-camera live_* methods (kept call-compatible with earlier callers).
+LIVE_CAMERAS = ("overhead", "kiyo")
+
+
+class _LiveChannel:
+    """Per-camera live-viewer leases and capture-in-flight counter."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.viewers: dict[int, float] = {}
+        self.seq = 0
+        self.captures = 0
+
+
 def _clamp_limit(limit: int | None) -> int:
     if limit is None:
         return DEFAULT_LIMIT
@@ -71,25 +87,53 @@ class DeskCameraService:
         )
         self.started_at = time.time()
         self.launcher = resolve_launcher(self.config.capture_launcher)
-        # State behind the live helper's pause flag: the helper streams only
+        # State behind each live helper's pause flag: the helper streams only
         # while an MJPEG viewer is connected (and never during a capture), so
         # an unwatched camera session does not burn CPU. See _apply_live_pause.
         # Viewers hold leases (token -> last touch) rather than relying on a
         # stream generator's finally: a client disconnect need not close the
-        # generator, so an untouched lease expires instead.
-        self._live_lock = threading.Lock()
-        self._live_viewers: dict[int, float] = {}
-        self._live_viewer_seq = 0
-        self._live_captures = 0
+        # generator, so an untouched lease expires instead. Each camera has
+        # its own channel (overhead + Kiyo), so a viewer of one never keeps
+        # the other camera awake.
+        self._live_channels: dict[str, _LiveChannel] = {
+            camera: _LiveChannel() for camera in LIVE_CAMERAS
+        }
         self._live_reaper: threading.Thread | None = None
         self._status_lock = threading.Lock()
         self._status_cache: tuple[float, dict[str, Any]] | None = None
 
     # -- live preview ---------------------------------------------------
 
-    def live_frame(self) -> tuple[bytes, str] | None:
+    @property
+    def _live_viewers(self) -> dict[int, float]:
+        """Overhead-camera viewer leases (kept for older callers/tests)."""
+        return self._live_channels[DEFAULT_CAMERA].viewers
+
+    def _channel(self, camera: str) -> _LiveChannel:
+        try:
+            return self._live_channels[camera]
+        except KeyError:
+            raise ValueError(
+                f"unknown camera {camera!r} (expected one of {LIVE_CAMERAS})"
+            ) from None
+
+    def _live_paths(self, camera: str) -> tuple[Path, Path, Path]:
+        """(frame file, pause flag, pause ack) for a camera's live helper."""
+        if camera == "kiyo":
+            return (
+                self.config.kiyo_live_file,
+                self.config.kiyo_live_pause,
+                self.config.kiyo_live_paused,
+            )
+        return self.config.live_file, self.config.live_pause, self.config.live_paused
+
+    def live_file(self, camera: str = DEFAULT_CAMERA) -> Path:
+        """Path of a camera's live-helper JPEG output."""
+        return self._live_paths(camera)[0]
+
+    def live_frame(self, camera: str = DEFAULT_CAMERA) -> tuple[bytes, str] | None:
         """Newest JPEG from the persistent live helper, if it is running/fresh."""
-        path = self.config.live_file
+        path = self._live_paths(camera)[0]
         try:
             st = path.stat()
         except OSError:
@@ -105,8 +149,8 @@ class DeskCameraService:
         captured = format_utc(datetime.fromtimestamp(st.st_mtime, UTC))
         return data, captured
 
-    def _apply_live_pause(self, now: float | None = None) -> None:
-        """Bring the live helper's pause flag in line with viewers/captures.
+    def _apply_live_pause(self, camera: str, now: float | None = None) -> None:
+        """Bring a live helper's pause flag in line with viewers/captures.
 
         The helper streams only while there is something to serve: at least
         one live viewer (``live_viewer_joined``/``live_viewer_left``) and no
@@ -114,64 +158,77 @@ class DeskCameraService:
         stops its capture session (freeing the camera, ~0 CPU) and still
         captures work because the device is already free.
 
-        Caller must hold ``self._live_lock``. A missing helper (e.g. Linux
-        tests) simply never reads the flag; writing it is harmless.
+        Caller must hold the camera channel's lock. A missing helper (e.g.
+        Linux tests) simply never reads the flag; writing it is harmless.
         """
+        channel = self._channel(camera)
         now = time.time() if now is None else now
-        for token, last in list(self._live_viewers.items()):
+        for token, last in list(channel.viewers.items()):
             if now - last > LIVE_VIEWER_LEASE_SECONDS:
-                del self._live_viewers[token]
-        pause = self.config.live_pause
-        want_pause = not self._live_viewers or self._live_captures > 0
+                del channel.viewers[token]
+        pause = self._live_paths(camera)[1]
+        want_pause = not channel.viewers or channel.captures > 0
         try:
             if want_pause:
                 pause.parent.mkdir(parents=True, exist_ok=True)
                 if not pause.exists():
-                    pause.write_text(str(now if now is not None else time.time()))
+                    pause.write_text(str(now))
             elif pause.exists():
                 pause.unlink(missing_ok=True)
         except OSError:
             pass
 
-    def live_idle(self) -> None:
-        """Start in the paused state: nobody is watching yet."""
-        with self._live_lock:
-            self._apply_live_pause()
+    def live_idle(self, camera: str | None = None) -> None:
+        """Start in the paused state: nobody is watching yet.
 
-    def live_viewer_joined(self) -> int:
+        With no camera argument every camera's live helper is paused.
+        """
+        targets = LIVE_CAMERAS if camera is None else (camera,)
+        for cam in targets:
+            channel = self._channel(cam)
+            with channel.lock:
+                self._apply_live_pause(cam)
+
+    def live_viewer_joined(self, camera: str = DEFAULT_CAMERA) -> int:
         """A live viewer (MJPEG stream) connected: let the helper stream.
 
         Returns the viewer's lease token; touch it as frames are served and
         release it with ``live_viewer_left`` when the stream ends.
         """
-        with self._live_lock:
-            self._live_viewer_seq += 1
-            token = self._live_viewer_seq
-            self._live_viewers[token] = time.time()
-            self._apply_live_pause()
+        channel = self._channel(camera)
+        with channel.lock:
+            channel.seq += 1
+            token = channel.seq
+            channel.viewers[token] = time.time()
+            self._apply_live_pause(camera)
             return token
 
-    def live_viewer_touch(self, token: int) -> None:
+    def live_viewer_touch(self, token: int, camera: str = DEFAULT_CAMERA) -> None:
         """The viewer is still consuming frames: renew its lease."""
-        with self._live_lock:
-            if token in self._live_viewers:
-                self._live_viewers[token] = time.time()
+        channel = self._channel(camera)
+        with channel.lock:
+            if token in channel.viewers:
+                channel.viewers[token] = time.time()
 
-    def live_viewer_left(self, token: int) -> None:
+    def live_viewer_left(self, token: int, camera: str = DEFAULT_CAMERA) -> None:
         """A live viewer disconnected: pause the helper if it was the last."""
-        with self._live_lock:
-            self._live_viewers.pop(token, None)
-            self._apply_live_pause()
+        channel = self._channel(camera)
+        with channel.lock:
+            channel.viewers.pop(token, None)
+            self._apply_live_pause(camera)
 
-    def live_reap(self) -> None:
-        """Drop expired viewer leases and re-apply the pause flag.
+    def live_reap(self, camera: str | None = None) -> None:
+        """Drop expired viewer leases and re-apply the pause flags.
 
         Called periodically (``start_live_reaper``) so a viewer whose stream
         vanished without the generator's finally running still stops the
         helper once its lease goes untouched.
         """
-        with self._live_lock:
-            self._apply_live_pause()
+        targets = LIVE_CAMERAS if camera is None else (camera,)
+        for cam in targets:
+            channel = self._channel(cam)
+            with channel.lock:
+                self._apply_live_pause(cam)
 
     def start_live_reaper(self, interval: float = LIVE_REAP_INTERVAL) -> None:
         """Start the daemon that expires viewer leases (idempotent)."""
@@ -191,14 +248,15 @@ class DeskCameraService:
         )
         self._live_reaper.start()
 
-    def live_viewer_count(self) -> int:
-        with self._live_lock:
-            self._apply_live_pause()
-            return len(self._live_viewers)
+    def live_viewer_count(self, camera: str = DEFAULT_CAMERA) -> int:
+        channel = self._channel(camera)
+        with channel.lock:
+            self._apply_live_pause(camera)
+            return len(channel.viewers)
 
     @contextmanager
-    def _live_paused(self) -> Iterator[None]:
-        """Ask the live helper to release the camera for the duration of a capture.
+    def _live_paused(self, camera: str = DEFAULT_CAMERA) -> Iterator[None]:
+        """Ask a live helper to release its camera for the duration of a capture.
 
         The pause flag is held by the viewer/capture state machine
         (``_apply_live_pause``): a capture with a live viewer pauses the
@@ -206,15 +264,17 @@ class DeskCameraService:
         so there is nothing to wait for, and the flag is not released when the
         capture ends unless a viewer is keeping it open.
         """
-        pause = self.config.live_pause
-        ack = self.config.live_paused
+        _file, pause, ack = self._live_paths(camera)
+        channel = self._channel(camera)
         with _LIVE_PAUSE_LOCK:
             started = time.time()
-            with self._live_lock:
+            with channel.lock:
                 was_paused = pause.exists()
-                streaming_and_unpaused = not was_paused and self.live_frame() is not None
-                self._live_captures += 1
-                self._apply_live_pause(started)
+                streaming_and_unpaused = (
+                    not was_paused and self.live_frame(camera) is not None
+                )
+                channel.captures += 1
+                self._apply_live_pause(camera, started)
             try:
                 if streaming_and_unpaused:
                     deadline = time.monotonic() + LIVE_PAUSE_WAIT
@@ -238,9 +298,9 @@ class DeskCameraService:
                     time.sleep(LIVE_PAUSE_ACK_SETTLE - ack_age)
                 yield
             finally:
-                with self._live_lock:
-                    self._live_captures -= 1
-                    self._apply_live_pause()
+                with channel.lock:
+                    channel.captures -= 1
+                    self._apply_live_pause(camera)
 
     # -- capture --------------------------------------------------------
 
@@ -355,32 +415,38 @@ class DeskCameraService:
         """
         label = _check_text("label", label, MAX_LABEL_LEN)
         note = _check_text("note", note, MAX_NOTE_LEN)
-        status = self.camera_status(force=True)["kiyo"]
         device = self.config.kiyo_device
-        if status["status"] == "absent":
-            raise CaptureError(
-                f"kiyo camera absent: {device!r} was not found — it may be "
-                "unplugged, or the monitor KVM is switched to the laptop"
+        # Pause the Kiyo live helper before probing: the helper holds the
+        # camera open while a viewer is watching, which would otherwise make
+        # the status probe report "busy" against ourselves.
+        with self._live_paused("kiyo"):
+            status = self.camera_status(force=True)["kiyo"]
+            if status["status"] == "absent":
+                raise CaptureError(
+                    f"kiyo camera absent: {device!r} was not found — it may be "
+                    "unplugged, or the monitor KVM is switched to the laptop"
+                )
+            if status["status"] == "busy":
+                raise CaptureError(
+                    f"kiyo camera busy: {device!r} is in use by another application "
+                    "(e.g. Teams/Meet) — close it and retry"
+                )
+            return self._capture_frame(
+                "kiyo",
+                label=label,
+                note=note,
+                device=device,
+                timeout=self.config.kiyo_capture_timeout,
+                launcher=self.launcher,
+                request_path=self.config.kiyo_capture_request,
+                jpegtran=self.config.jpegtran if self.config.kiyo_rotate_180 else None,
+                max_size=self.config.kiyo_max_size,
+                helper_label=self.config.kiyo_helper_label,
+                black_max_luma=self.config.kiyo_black_max_luma,
+                # The Kiyo live helper is already paused by the surrounding
+                # _live_paused("kiyo") context.
+                pause_live=False,
             )
-        if status["status"] == "busy":
-            raise CaptureError(
-                f"kiyo camera busy: {device!r} is in use by another application "
-                "(e.g. Teams/Meet) — close it and retry"
-            )
-        return self._capture_frame(
-            "kiyo",
-            label=label,
-            note=note,
-            device=device,
-            timeout=self.config.kiyo_capture_timeout,
-            launcher=self.launcher,
-            request_path=self.config.kiyo_capture_request,
-            jpegtran=self.config.jpegtran if self.config.kiyo_rotate_180 else None,
-            max_size=self.config.kiyo_max_size,
-            helper_label=self.config.kiyo_helper_label,
-            black_max_luma=self.config.kiyo_black_max_luma,
-            pause_live=False,  # live view is the overhead camera only
-        )
 
     def preview_image(self) -> tuple[bytes, str]:
         """Capture a preview frame without storing it (the gallery live view).
@@ -545,14 +611,14 @@ class DeskCameraService:
             raise FileNotFoundError(f"frame file missing: {path}")
         return path.read_bytes()
 
-    def live_status(self) -> dict[str, Any]:
-        """Health of the live-capture helper as seen from the server.
+    def live_status(self, camera: str = DEFAULT_CAMERA) -> dict[str, Any]:
+        """Health of a live-capture helper as seen from the server.
 
         ``stalled`` is the interesting flag: the helper is not paused (so it
-        is supposed to be streaming) yet ``live.jpg`` is missing or older than
-        ``LIVE_FRESH_SECONDS`` — i.e. the session wedged.
+        is supposed to be streaming) yet its live JPEG is missing or older
+        than ``LIVE_FRESH_SECONDS`` — i.e. the session wedged.
         """
-        path = self.config.live_file
+        path, pause, _ack = self._live_paths(camera)
         age: float | None = None
         fresh = False
         try:
@@ -561,7 +627,7 @@ class DeskCameraService:
             fresh = st.st_size > 0 and age <= LIVE_FRESH_SECONDS
         except OSError:
             pass
-        paused = self.config.live_pause.exists()
+        paused = pause.exists()
         return {
             "fresh": fresh,
             "age_seconds": age,
@@ -577,7 +643,8 @@ class DeskCameraService:
                 "max_age_days": self.store.max_age_days,
                 "uptime_seconds": round(time.time() - self.started_at, 3),
                 "version": __version__,
-                "live": self.live_status(),
+                "live": self.live_status("overhead"),
+                "live_kiyo": self.live_status("kiyo"),
                 "cameras": {
                     key: {
                         "label": spec["label"],
