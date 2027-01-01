@@ -44,7 +44,7 @@ past images.
 |-------|---------|
 | `GET /healthz` | `{"status":"ok"}` |
 | `GET /stats` | frame count, total bytes, oldest/newest `captured_at`, retention cap, uptime, and `live` (`fresh`, `age_seconds`, `paused`, `stalled` — the live-helper health) — drives a Homepage `customapi` widget |
-| `GET /` | viewer gallery: camera cards for overhead + Kiyo (latest snapshot, per-camera Capture button, available/busy/absent status), overhead live view with Expand button, and frames grouped into collapsible local-day folders |
+| `GET /` | viewer gallery: camera cards for overhead + Kiyo (latest snapshot, per-camera Capture button, available/busy/absent status), overhead live view with Expand button, and frames grouped by **source camera** into collapsible sections, each with its own collapsible local-day folders |
 | `GET /frames/<id>.jpg` | the JPEG |
 | `GET /theme.css` | the house design-language theme (`@nb/theme`, lifted verbatim from `ui-registry`) |
 | `POST /api/frames/<id>/delete` | delete row + file |

@@ -264,6 +264,27 @@ def test_capture_kiyo_tool_and_error(app_service, monkeypatch):
     assert "absent" in text
 
 
+def test_gallery_groups_frames_by_source_camera(app_service):
+    app_service.capture_image(label="under the clamp")
+    app_service.capture_kiyo_image(label="at the monitor")
+    app = create_http_app(app_service)
+    with TestClient(app) as client:
+        page = client.get("/").text
+    frames_html = page.split('<div id="frames">', 1)[1]
+    # One section per camera, newest camera first.
+    assert 'class="cam-group" open data-camera="kiyo"' in frames_html
+    assert 'class="cam-group" open data-camera="overhead"' in frames_html
+    assert frames_html.index('data-camera="kiyo"') < frames_html.index('data-camera="overhead"')
+    # Each section has its own day-folder container and title.
+    assert 'class="days" data-camera="kiyo"' in frames_html
+    assert 'class="days" data-camera="overhead"' in frames_html
+    assert "Kiyo Pro Ultra" in frames_html
+    assert "under the clamp" in frames_html and "at the monitor" in frames_html
+    # The day-foldering runs per camera section, not across the whole list.
+    assert "function groupDays()" in page
+    assert "groupDaysIn" in page
+
+
 def test_cameras_endpoint_and_gallery_shows_both_cameras(app_service, monkeypatch):
     app_service.capture_image(label="desk shot")
     app_service.capture_kiyo_image(label="face shot")

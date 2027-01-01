@@ -204,19 +204,18 @@ def _camera_card(
   </div>"""
 
 
-def _gallery_html(service: DeskCameraService) -> str:
-    frames = service.list_images(limit=200)
-    cards: list[str] = []
-    for frame in frames:
-        fid = html.escape(frame["id"], quote=True)
-        label = html.escape(frame["label"] or "")
-        note = html.escape(frame["note"] or "")
-        captured = html.escape(frame["captured_at"] or "")
-        camera = html.escape(frame.get("camera") or "overhead")
-        size = frame["bytes"] or 0
-        dims = f"{frame['width']}×{frame['height']}"
-        cards.append(
-            f"""
+_CAMERA_TITLES = {"overhead": "Overhead", "kiyo": "Kiyo Pro Ultra"}
+
+
+def _frame_card(frame: dict[str, Any]) -> str:
+    fid = html.escape(frame["id"], quote=True)
+    label = html.escape(frame["label"] or "")
+    note = html.escape(frame["note"] or "")
+    captured = html.escape(frame["captured_at"] or "")
+    camera = html.escape(frame.get("camera") or "overhead")
+    size = frame["bytes"] or 0
+    dims = f"{frame['width']}×{frame['height']}"
+    return f"""
       <div class="card frame" data-captured-at="{captured}" data-camera="{camera}">
         <a href="/frames/{fid}.jpg" target="_blank">
           <img src="/frames/{fid}.jpg" alt="{label or fid}" loading="lazy">
@@ -230,8 +229,37 @@ def _gallery_html(service: DeskCameraService) -> str:
           <button class="btn" onclick="del('{fid}')">Delete</button>
         </div>
       </div>"""
+
+
+def _gallery_html(service: DeskCameraService) -> str:
+    frames = service.list_images(limit=200)
+    # Group the frames by source camera; within each camera the client-side
+    # groupDays() folds them into collapsible local-day folders. Frames come
+    # newest-first, so the camera with the newest shot gets the first section.
+    by_camera: dict[str, list[dict[str, Any]]] = {}
+    for frame in frames:
+        by_camera.setdefault(str(frame.get("camera") or "overhead"), []).append(frame)
+    sections: list[str] = []
+    for key, cam_frames in by_camera.items():
+        cam_attr = html.escape(key, quote=True)
+        title = html.escape(_CAMERA_TITLES.get(key, key))
+        cards = "\n".join(_frame_card(f) for f in cam_frames)
+        sections.append(
+            f"""
+<details class="cam-group" open data-camera="{cam_attr}">
+  <summary class="cam-group-head">
+    <h2 class="section-title">{title}</h2>
+    <span class="pill">{len(cam_frames)}</span>
+  </summary>
+  <div class="days" data-camera="{cam_attr}">{cards}
+  </div>
+</details>"""
         )
-    body = "\n".join(cards) if cards else '<p class="hint">No frames captured yet.</p>'
+    body = (
+        "\n".join(sections)
+        if sections
+        else '<p class="hint">No frames captured yet.</p>'
+    )
     cameras = service.cameras()
     camera_cards = "".join(
         [
@@ -293,13 +321,16 @@ def _gallery_html(service: DeskCameraService) -> str:
   .live.expanded .live-expand .icon-collapse, .live:fullscreen .live-expand .icon-collapse {{ display: block; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }}
   .day {{ margin-bottom: 14px; }}
-  .day > summary {{ list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; padding: 4px 0; user-select: none; }}
-  .day > summary::-webkit-details-marker {{ display: none; }}
-  .day > summary::before {{ content: ''; width: 0; height: 0; border-left: 5px solid var(--ink-muted); border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform 0.12s ease; }}
-  .day[open] > summary::before {{ transform: rotate(90deg); }}
-  .day > summary:hover .section-title {{ color: var(--ink); }}
-  .day > summary .section-title {{ margin: 0; }}
-  .day > summary .pill {{ margin-left: auto; }}
+  .day > summary, .cam-group > summary {{ list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; padding: 4px 0; user-select: none; }}
+  .day > summary::-webkit-details-marker, .cam-group > summary::-webkit-details-marker {{ display: none; }}
+  .day > summary::before, .cam-group > summary::before {{ content: ''; width: 0; height: 0; border-left: 5px solid var(--ink-muted); border-top: 4px solid transparent; border-bottom: 4px solid transparent; transition: transform 0.12s ease; }}
+  .day[open] > summary::before, .cam-group[open] > summary::before {{ transform: rotate(90deg); }}
+  .day > summary:hover .section-title, .cam-group > summary:hover .section-title {{ color: var(--ink); }}
+  .day > summary .section-title, .cam-group > summary .section-title {{ margin: 0; }}
+  .day > summary .pill, .cam-group > summary .pill {{ margin-left: auto; }}
+  .cam-group {{ margin-bottom: 18px; }}
+  .cam-group > summary {{ margin-top: 18px; }}
+  .cam-group > summary .section-title {{ font-size: 1.05rem; }}
   #frames > p {{ margin: 0; }}
   .frame {{ overflow: hidden; }}
   .frame > a {{ display: block; }}
@@ -392,8 +423,9 @@ function fmtDay(iso) {{
     weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
   }});
 }}
-function groupDays() {{
-  const wrap = document.getElementById('frames');
+function groupDaysIn(wrap) {{
+  // Group the cards inside one container (one per source camera) into
+  // collapsible local-day folders.
   if (!wrap) return;
   const cards = Array.from(wrap.querySelectorAll('.card.frame'));
   if (!cards.length) return;
@@ -432,6 +464,16 @@ function groupDays() {{
     s.count.textContent = String(s.cards.length);
     wrap.appendChild(s.section);
   }});
+}}
+function groupDays() {{
+  // One day-folder tree per source camera section, so photos stay organised
+  // by the camera that took them.
+  const containers = document.querySelectorAll('#frames .days');
+  if (containers.length) {{
+    containers.forEach(groupDaysIn);
+    return;
+  }}
+  groupDaysIn(document.getElementById('frames'));
 }}
 groupDays();
 renderTimes();
