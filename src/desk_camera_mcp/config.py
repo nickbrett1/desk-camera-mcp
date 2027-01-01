@@ -26,6 +26,13 @@ def _env_int(name: str, default: int) -> int:
         raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
 def _env_optional_float(name: str) -> float | None:
     raw = os.environ.get(name)
     if not raw:
@@ -58,6 +65,10 @@ class Config:
     kiyo_helper_label: str = "com.nick.desk-camera-capture-kiyo"
     kiyo_capture_timeout: float = 30.0
     kiyo_max_size: str = "1920x1080"
+    # The Kiyo hangs inverted from its magic arm, so its captures are rotated
+    # 180 degrees like the overhead camera. Set
+    # DESK_CAMERA_KIYO_ROTATE_180=false to disable.
+    kiyo_rotate_180: bool = True
     # Mean-luminance / max-luminance thresholds for the "is the privacy shutter
     # closed?" black-frame check. 0 disables the check.
     kiyo_black_max_luma: int = 16
@@ -134,6 +145,7 @@ class Config:
                 _env_int("DESK_CAMERA_KIYO_CAPTURE_TIMEOUT", 30)
             ),
             kiyo_max_size=_env_str("DESK_CAMERA_KIYO_MAX_SIZE", "1920x1080"),
+            kiyo_rotate_180=_env_bool("DESK_CAMERA_KIYO_ROTATE_180", True),
             kiyo_black_max_luma=_env_int("DESK_CAMERA_KIYO_BLACK_MAX_LUMA", 16),
             devices_helper=_env_str(
                 "DESK_CAMERA_DEVICES_HELPER",

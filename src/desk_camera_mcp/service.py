@@ -335,7 +335,8 @@ class DeskCameraService:
         Pre-checks the device status so a busy or absent camera fails fast with
         a clear error instead of waiting out the capture timeout; the capture
         itself runs through its own launchd helper (same TCC-granted binary,
-        separate job) at <=1080p with no 180-degree rotation.
+        separate job) at <=1080p, then rotated 180 degrees (the Kiyo hangs
+        inverted from its magic arm; disable with DESK_CAMERA_KIYO_ROTATE_180).
         """
         label = _check_text("label", label, MAX_LABEL_LEN)
         note = _check_text("note", note, MAX_NOTE_LEN)
@@ -359,7 +360,7 @@ class DeskCameraService:
             timeout=self.config.kiyo_capture_timeout,
             launcher=self.launcher,
             request_path=self.config.kiyo_capture_request,
-            jpegtran=None,  # face-level camera is upright, unlike the clamp
+            jpegtran=self.config.jpegtran if self.config.kiyo_rotate_180 else None,
             max_size=self.config.kiyo_max_size,
             helper_label=self.config.kiyo_helper_label,
             black_max_luma=self.config.kiyo_black_max_luma,

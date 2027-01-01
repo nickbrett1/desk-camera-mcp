@@ -74,6 +74,7 @@ past images.
 | `DESK_CAMERA_KIYO_HELPER_LABEL` | `com.nick.desk-camera-capture-kiyo` | LaunchAgent label for the Kiyo capture helper |
 | `DESK_CAMERA_KIYO_CAPTURE_TIMEOUT` | `30` | seconds; bounded so a busy/blocked camera errors rather than hangs |
 | `DESK_CAMERA_KIYO_MAX_SIZE` | `1920x1080` | resolution cap passed as `-s` on the direct path (the plist pins `-s 1920x1080`) |
+| `DESK_CAMERA_KIYO_ROTATE_180` | `1` | rotate Kiyo frames 180° before saving (the Kiyo hangs inverted on its magic arm); set `false` to disable |
 | `DESK_CAMERA_KIYO_CAPTURE_REQUEST` | `<data_dir>/.capture-request-kiyo` | request file for the Kiyo helper job |
 | `DESK_CAMERA_KIYO_BLACK_MAX_LUMA` | `16` | max-luminance threshold (0–255) for the privacy-shutter black-frame check; 0 disables |
 | `DESK_CAMERA_DEVICES_HELPER` | `~/.local/share/desk-camera/bin/deskcam-devices` | status helper (enumerates AVFoundation devices, no TCC needed) |
@@ -150,7 +151,9 @@ tool** so an agent allowlist can include one camera without the other.
   `DESK_CAMERA_KIYO_DEVICE`), never by device index (indices shift as USB
   devices come and go).
 - Captured at **≤1920x1080** (`-s 1920x1080`) — the Kiyo is 4K-capable but
-  1080p is plenty. It is upright, so its frames are **not** rotated 180°.
+  1080p is plenty. The Kiyo hangs inverted from its magic arm, so its frames
+  are rotated 180° before saving (same lossless `jpegtran` step as the overhead
+  camera; set `DESK_CAMERA_KIYO_ROTATE_180=false` to disable).
 - Runs through its own LaunchAgent (`com.nick.desk-camera-capture-kiyo`) that
   invokes the same TCC-granted `deskcam-capture` binary, so no second camera
   permission is needed and a Kiyo capture does not block behind the overhead
@@ -172,7 +175,8 @@ tool** so an agent allowlist can include one camera without the other.
 
 ### Rotation and resolution
 
-The camera is mounted upside down, so every capture is rotated 180° in place
+Both cameras are mounted upside down (the overhead clamp and the Kiyo on its
+magic arm), so every capture — overhead and Kiyo — is rotated 180° in place
 with `jpegtran -rotate 180 -copy all` (lossless DCT rotation; `DESK_CAMERA_JPEGTRAN`).
 The `deskcam-capture` helper (`swift/deskcam_capture.swift`) replaces stock
 `imagesnap` on the Mac to select the camera's 3840x2160 format; imagesnap 0.3.1

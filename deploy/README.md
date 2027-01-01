@@ -46,7 +46,10 @@ unless you are prepared to re-apply its Camera permission (see TCC below).
 The Kiyo helper (`com.nick.desk-camera-capture-kiyo`) runs the same
 `deskcam-capture` binary with `-d "Razer Kiyo Pro Ultra" -w 1 -s 1920x1080` and
 its own request file (`.capture-request-kiyo`), so it inherits the existing TCC
-grant and the overhead camera is untouched.
+grant and the overhead camera is untouched. The Kiyo hangs inverted from its
+magic arm, so the server rotates its captures 180° with `jpegtran` before
+saving (same as the overhead camera; `DESK_CAMERA_KIYO_ROTATE_180=false`
+disables it).
 
 Before the first release exists, point `ProgramArguments` at the venv python
 instead (`/Users/nick/.local/share/desk-camera/venv/bin/python -m desk_camera_mcp`)

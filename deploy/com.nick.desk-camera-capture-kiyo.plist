@@ -11,8 +11,9 @@
 
   The device is selected by AVFoundation name, never by index (indices shift as
   USB devices come and go). `-s 1920x1080` caps the capture at 1080p so the 4K
-  Kiyo is not grabbed at 4K. The Kiyo is upright, so no 180-degree rotation is
-  applied to its frames (the server passes no jpegtran for this camera).
+  Kiyo is not grabbed at 4K. The Kiyo hangs inverted from its magic arm, so
+  the server rotates its frames 180 degrees with jpegtran after capture (like
+  the overhead camera; DESK_CAMERA_KIYO_ROTATE_180=false disables it).
 
   No RunAtLoad / KeepAlive: the server triggers it per capture with
   `launchctl kickstart -k gui/<uid>/com.nick.desk-camera-capture-kiyo` after

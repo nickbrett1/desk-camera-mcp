@@ -231,14 +231,15 @@ def test_capture_to_file_is_patched_in_unit_tests(monkeypatch, tmp_path: Path):
     assert svc_mod.capture_to_file is capture_to_file
 
 
-def test_capture_kiyo_image_records_camera_and_no_rotation(
+def test_capture_kiyo_image_records_camera_and_rotates(
     service: DeskCameraService, fake_imagesnap, fake_jpegtran
 ):
     frame = service.capture_kiyo_image(label="face", note="look")
     assert frame["camera"] == "kiyo"
     assert frame["label"] == "face"
-    # The Kiyo is upright: the 180-degree jpegtran helper is never invoked.
-    assert not fake_jpegtran.log.exists()
+    # The Kiyo hangs inverted: its frames are rotated 180 degrees on capture.
+    assert fake_jpegtran.log.exists()
+    assert Path(frame["path"]).read_bytes().endswith(b"ROT180")
     # Direct-mode command asked for 1080p, selected by device name.
     args = fake_imagesnap.log.read_text()
     assert "'-s', '1920x1080'" in args
@@ -246,10 +247,34 @@ def test_capture_kiyo_image_records_camera_and_no_rotation(
     # Overhead captures still default to the overhead camera and rotate.
     overhead = service.capture_image(label="desk")
     assert overhead["camera"] == "overhead"
-    assert fake_jpegtran.log.exists()
     assert service.latest_image(camera="kiyo")["id"] == frame["id"]
     assert service.latest_image(camera="overhead")["id"] == overhead["id"]
     assert service.latest_image()["id"] == overhead["id"]
+
+
+def test_capture_kiyo_rotation_can_be_disabled(
+    config: Config, fake_imagesnap, fake_jpegtran, data_dir: Path
+):
+    cfg = Config(
+        data_dir=data_dir,
+        imagesnap=str(fake_imagesnap.path),
+        capture_timeout=5.0,
+        jpegtran=config.jpegtran,
+        kiyo_rotate_180=False,
+    )
+    svc = DeskCameraService(cfg)
+    frame = svc.capture_kiyo_image(label="raw")
+    assert not Path(frame["path"]).read_bytes().endswith(b"ROT180")
+    assert not fake_jpegtran.log.exists()
+
+
+def test_kiyo_rotate_env_flag(monkeypatch):
+    monkeypatch.delenv("DESK_CAMERA_KIYO_ROTATE_180", raising=False)
+    assert Config.from_env().kiyo_rotate_180 is True
+    monkeypatch.setenv("DESK_CAMERA_KIYO_ROTATE_180", "false")
+    assert Config.from_env().kiyo_rotate_180 is False
+    monkeypatch.setenv("DESK_CAMERA_KIYO_ROTATE_180", "1")
+    assert Config.from_env().kiyo_rotate_180 is True
 
 
 def test_capture_kiyo_absent_fails_fast_with_clear_error(

@@ -270,6 +270,8 @@ def test_gallery_groups_frames_by_source_camera(app_service):
     app = create_http_app(app_service)
     with TestClient(app) as client:
         page = client.get("/").text
+        frame = app_service.latest_image(camera="kiyo")
+        kiyo_jpeg = client.get(f"/frames/{frame['id']}.jpg")
     frames_html = page.split('<div id="frames">', 1)[1]
     # One section per camera, newest camera first.
     assert 'class="cam-group" open data-camera="kiyo"' in frames_html
@@ -283,6 +285,9 @@ def test_gallery_groups_frames_by_source_camera(app_service):
     # The day-foldering runs per camera section, not across the whole list.
     assert "function groupDays()" in page
     assert "groupDaysIn" in page
+    # Gallery thumbnails are served from the stored (already rotated) files.
+    assert kiyo_jpeg.status_code == 200
+    assert kiyo_jpeg.content.endswith(b"ROT180")
 
 
 def test_cameras_endpoint_and_gallery_shows_both_cameras(app_service, monkeypatch):
