@@ -278,10 +278,12 @@ func runLive(_ args: [String]) -> Never {
         timer.resume()
 
         // Watchdog: an AVCaptureSession can stop delivering frames without
-        // any error (observed after a couple of days: the helper kept logging
-        // "resumed" while live.jpg never changed again). If a running,
-        // unpaused session writes nothing for stallSeconds, stop and restart
-        // the session rather than stay dark forever.
+        // any error (observed twice: the helper kept logging "resumed" while
+        // live.jpg never changed again). If a running, unpaused session
+        // writes nothing for stallSeconds, exit and let launchd respawn us:
+        // a stopped/restarted session in the same process cannot reacquire
+        // the camera (activeFormat fails with -11814 "Cannot Record"), while
+        // a fresh process does. KeepAlive respawns within ThrottleInterval.
         if stallSeconds > 0 {
             let watchdog = DispatchSource.makeTimerSource(queue: control)
             watchdog.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
@@ -299,18 +301,10 @@ func runLive(_ args: [String]) -> Never {
                 let n = state.restarts
                 state.lock.unlock()
                 note(
-                    "deskcam-capture live: no frame for \(Int(age))s — restarting session (restart \(n))"
+                    "deskcam-capture live: no frame for \(Int(age))s — exiting so launchd restarts the helper (restart \(n))"
                 )
                 session.stopRunning()
-                session.startRunning()
-                do {
-                    try applyFormat()
-                } catch {
-                    note("deskcam-capture live: format error on restart: \(error)")
-                }
-                state.lock.lock()
-                state.lastFrameAt = Date()
-                state.lock.unlock()
+                exit(1)
             }
             watchdog.resume()
             liveTimerSources.append(watchdog)

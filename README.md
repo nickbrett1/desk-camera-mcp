@@ -125,10 +125,11 @@ counter alone leaked and the helper stayed streaming.
 
 The helper also has a **watchdog** for a wedged capture session: if it is
 running and unpaused yet writes no frame for `--stall-seconds` (default 10 s),
-it logs `no frame for Ns — restarting session (restart N)` and stops/starts
-the `AVCaptureSession` (re-applying the active format). Without it a stalled
-session stayed dark indefinitely while still logging `resumed` on every
-viewer. `/stats` exposes the same signal as `live: {fresh, age_seconds,
+it logs `no frame for Ns — exiting so launchd restarts the helper` and exits
+so `KeepAlive` respawns a fresh process (restarting the session in-process
+fails to reacquire the device with `-11814 Cannot Record`; a fresh process
+works). Without it a stalled session stayed dark indefinitely while still
+logging `resumed` on every viewer. `/stats` exposes the same signal as `live: {fresh, age_seconds,
 paused, stalled}` — `stalled` is true when the helper is unpaused but
 `live.jpg` is missing or older than 3 s.
 

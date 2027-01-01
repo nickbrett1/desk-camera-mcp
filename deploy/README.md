@@ -110,10 +110,13 @@ second), and `curl -s http://100.77.144.14:8012/stats` (`live.stalled` should
 be false when someone is watching) if the live view ever goes dark.
 
 The helper has a watchdog: an unpaused session that writes no frame for 10 s
-(`--stall-seconds`, 0 disables) is logged as
-`no frame for Ns — restarting session` and restarted. If it still goes dark,
-`launchctl kickstart -k gui/$(id -u)/com.nick.desk-camera-live` clears a
-wedged camera; a still capture that hangs (`timed out waiting for the photo`)
+(`--stall-seconds`, 0 disables) logs
+`no frame for Ns — exiting so launchd restarts the helper` and exits, letting
+`KeepAlive` respawn a fresh process (a fresh process reacquires the camera
+where an in-process session restart cannot). If it still goes dark, check the
+tail of `live-stderr.log` — repeated `Cannot Record` errors mean the camera
+itself is wedged; `launchctl kickstart -k gui/$(id -u)/com.nick.desk-camera-live`
+clears it, and a still capture that hangs (`timed out waiting for the photo`)
 means the same thing. Rebuilding the binary changes its cdhash, so the Camera
 toggle in System Settings must be re-done after any rebuild (see TCC above).
 
