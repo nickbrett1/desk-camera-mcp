@@ -71,6 +71,7 @@ def test_streamable_http_roundtrip(live_server: str, tmp_path: Path):
                 names = {t.name for t in tools.tools}
                 assert names == {
                     "capture_image",
+                    "capture_kiyo_image",
                     "latest_image",
                     "list_images",
                     "get_image",

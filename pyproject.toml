@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.20,<2",
+    "pillow>=10.0",
     "starlette>=0.40",
     "uvicorn>=0.30",
 ]

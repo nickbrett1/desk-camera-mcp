@@ -229,3 +229,107 @@ def test_capture_to_file_is_patched_in_unit_tests(monkeypatch, tmp_path: Path):
     import desk_camera_mcp.service as svc_mod
 
     assert svc_mod.capture_to_file is capture_to_file
+
+
+def test_capture_kiyo_image_records_camera_and_no_rotation(
+    service: DeskCameraService, fake_imagesnap, fake_jpegtran
+):
+    frame = service.capture_kiyo_image(label="face", note="look")
+    assert frame["camera"] == "kiyo"
+    assert frame["label"] == "face"
+    # The Kiyo is upright: the 180-degree jpegtran helper is never invoked.
+    assert not fake_jpegtran.log.exists()
+    # Direct-mode command asked for 1080p, selected by device name.
+    args = fake_imagesnap.log.read_text()
+    assert "'-s', '1920x1080'" in args
+    assert "Razer Kiyo Pro Ultra" in args
+    # Overhead captures still default to the overhead camera and rotate.
+    overhead = service.capture_image(label="desk")
+    assert overhead["camera"] == "overhead"
+    assert fake_jpegtran.log.exists()
+    assert service.latest_image(camera="kiyo")["id"] == frame["id"]
+    assert service.latest_image(camera="overhead")["id"] == overhead["id"]
+    assert service.latest_image()["id"] == overhead["id"]
+
+
+def test_capture_kiyo_absent_fails_fast_with_clear_error(
+    service: DeskCameraService, monkeypatch
+):
+    monkeypatch.setattr(service, "_probe_devices", lambda: [])
+    with pytest.raises(CaptureError, match="kiyo camera absent"):
+        service.capture_kiyo_image()
+    assert service.list_images() == []
+
+
+def test_capture_kiyo_busy_fails_fast_with_clear_error(
+    service: DeskCameraService, monkeypatch
+):
+    monkeypatch.setattr(
+        service,
+        "_probe_devices",
+        lambda: [
+            {"name": "Razer Kiyo Pro Ultra", "uniqueID": "abc", "inUse": True}
+        ],
+    )
+    with pytest.raises(CaptureError, match="kiyo camera busy"):
+        service.capture_kiyo_image()
+    assert service.list_images() == []
+
+
+def test_camera_status_available_absent_busy(service: DeskCameraService, monkeypatch):
+    monkeypatch.setattr(
+        service,
+        "_probe_devices",
+        lambda: [
+            {"name": "UVC Camera", "uniqueID": "u1", "inUse": False},
+            {"name": "Razer Kiyo Pro Ultra", "uniqueID": "k1", "inUse": True},
+        ],
+    )
+    status = service.camera_status(force=True)
+    assert status["overhead"]["status"] == "available"
+    assert status["kiyo"]["status"] == "busy"
+    assert status["kiyo"]["unique_id"] == "k1"
+
+    monkeypatch.setattr(service, "_probe_devices", lambda: [])
+    status = service.camera_status(force=True)
+    assert status["overhead"]["status"] == "absent"
+    assert status["kiyo"]["status"] == "absent"
+
+    monkeypatch.setattr(service, "_probe_devices", lambda: None)
+    status = service.camera_status(force=True)
+    assert status["overhead"]["status"] == "unknown"
+
+
+def test_capture_kiyo_black_frame_raises_privacy_shutter_error(
+    service: DeskCameraService, tmp_path: Path
+):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from conftest import make_jpeg
+
+    # metadata must be valid for jpeg_dimensions; use a real Pillow JPEG.
+    buf = BytesIO()
+    Image.new("RGB", (64, 48), (0, 0, 0)).save(buf, format="JPEG")
+    black = buf.getvalue()
+
+    script = tmp_path / "black-snap"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys, pathlib\n"
+        f"pathlib.Path(sys.argv[-1]).write_bytes({black!r})\n"
+    )
+    script.chmod(0o755)
+    cfg = Config(
+        data_dir=service.config.data_dir,
+        imagesnap=str(script),
+        capture_timeout=5,
+        jpegtran=service.config.jpegtran,
+    )
+    svc = DeskCameraService(cfg)
+    with pytest.raises(CaptureError, match="black|shutter"):
+        svc.capture_kiyo_image()
+    assert svc.list_images() == []
+    # Overhead capture is not subject to the Kiyo shutter check.
+    assert make_jpeg().startswith(b"\xff\xd8\xff")

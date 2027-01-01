@@ -68,8 +68,10 @@ def build_mcp(service: DeskCameraService) -> FastMCP:
         "desk-camera",
         instructions=(
             "Camera clamped to the desk, pointing down. capture_image takes a new "
-            "picture; latest_image gets the newest; list_images / find_images search "
-            "metadata; get_image returns the pixels; delete_image removes one frame."
+            "picture; capture_kiyo_image takes a picture from the Razer Kiyo Pro "
+            "Ultra face/eye-level camera (may be absent or busy); latest_image gets "
+            "the newest; list_images / find_images search metadata; get_image "
+            "returns the pixels; delete_image removes one frame."
         ),
         host=cfg.host,
         port=cfg.port,
@@ -77,8 +79,27 @@ def build_mcp(service: DeskCameraService) -> FastMCP:
 
     @mcp.tool()
     def capture_image(label: str | None = None, note: str | None = None) -> CallToolResult:
-        """Capture a new frame from the desk camera. Returns the image and metadata."""
+        """Capture a new frame from the desk camera (overhead). Returns the image and metadata."""
         frame = service.capture_image(label=label, note=note)
+        return _image_result(frame, service.read_image_bytes(frame))
+
+    @mcp.tool()
+    def capture_kiyo_image(
+        label: str | None = None, note: str | None = None
+    ) -> CallToolResult:
+        """Capture a frame from the Razer Kiyo Pro Ultra (face/eye-level camera), <=1080p.
+
+        Separate tool so it can be allowlisted independently. On-demand still
+        only. Returns a clear error if the camera is absent, busy (in use by
+        another app such as Teams/Meet), or its privacy shutter is closed.
+        """
+        try:
+            frame = service.capture_kiyo_image(label=label, note=note)
+        except CaptureError as exc:
+            return CallToolResult(
+                content=[TextContent(type="text", text=f"kiyo capture failed: {exc}")],
+                isError=True,
+            )
         return _image_result(frame, service.read_image_bytes(frame))
 
     @mcp.tool()
@@ -138,6 +159,51 @@ def build_mcp(service: DeskCameraService) -> FastMCP:
     return mcp
 
 
+_STATUS_PILL = {"available": "ok", "busy": "warn", "absent": "bad"}
+
+
+def _camera_card(
+    key: str,
+    spec: dict[str, Any],
+    *,
+    button_id: str,
+    button_label: str,
+    on_click: str,
+) -> str:
+    status = str(spec.get("status") or "unknown")
+    cls = _STATUS_PILL.get(status, "")
+    pill_class = f"pill {cls}".strip()
+    device = html.escape(str(spec.get("device") or ""))
+    label = html.escape(str(spec.get("label") or key))
+    latest = spec.get("latest")
+    if latest:
+        fid = html.escape(str(latest.get("id") or ""), quote=True)
+        captured = html.escape(str(latest.get("captured_at") or ""))
+        flabel = html.escape(str(latest.get("label") or ""))
+        snapshot = (
+            f'<a href="/frames/{fid}.jpg" target="_blank">'
+            f'<img src="/frames/{fid}.jpg" alt="{flabel or fid}" loading="lazy"></a>'
+        )
+        meta = (
+            f'<time class="when" datetime="{captured}">{captured}</time>'
+            f'<div class="label">{flabel}</div>'
+        )
+    else:
+        snapshot = '<div class="cam-empty hint">No snapshot yet</div>'
+        meta = ""
+    return f"""
+  <div class="card cam" data-camera="{html.escape(key)}">
+    <div class="cam-head">
+      <span class="micro">{label}</span>
+      <span class="{pill_class}" id="status-{html.escape(key)}">{html.escape(status)}</span>
+    </div>
+    <div class="cam-device hint num">{device}</div>
+    <div class="cam-stage">{snapshot}</div>
+    <div class="cam-meta">{meta}</div>
+    <button id="{button_id}" class="btn primary" onclick="{on_click}">{button_label}</button>
+  </div>"""
+
+
 def _gallery_html(service: DeskCameraService) -> str:
     frames = service.list_images(limit=200)
     cards: list[str] = []
@@ -146,11 +212,12 @@ def _gallery_html(service: DeskCameraService) -> str:
         label = html.escape(frame["label"] or "")
         note = html.escape(frame["note"] or "")
         captured = html.escape(frame["captured_at"] or "")
+        camera = html.escape(frame.get("camera") or "overhead")
         size = frame["bytes"] or 0
         dims = f"{frame['width']}×{frame['height']}"
         cards.append(
             f"""
-      <div class="card frame" data-captured-at="{captured}">
+      <div class="card frame" data-captured-at="{captured}" data-camera="{camera}">
         <a href="/frames/{fid}.jpg" target="_blank">
           <img src="/frames/{fid}.jpg" alt="{label or fid}" loading="lazy">
         </a>
@@ -159,12 +226,31 @@ def _gallery_html(service: DeskCameraService) -> str:
           <time class="when" datetime="{captured}">{captured}</time>
           <div class="label">{label}</div>
           <div class="note">{note}</div>
-          <div class="size hint">{dims} · {size} bytes</div>
+          <div class="size hint">{camera} · {dims} · {size} bytes</div>
           <button class="btn" onclick="del('{fid}')">Delete</button>
         </div>
       </div>"""
         )
     body = "\n".join(cards) if cards else '<p class="hint">No frames captured yet.</p>'
+    cameras = service.cameras()
+    camera_cards = "".join(
+        [
+            _camera_card(
+                "overhead",
+                cameras["overhead"],
+                button_id="capture",
+                button_label="Capture overhead",
+                on_click="shoot()",
+            ),
+            _camera_card(
+                "kiyo",
+                cameras["kiyo"],
+                button_id="capture-kiyo",
+                button_label="Capture Kiyo",
+                on_click="shootKiyo()",
+            ),
+        ]
+    )
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -226,18 +312,29 @@ def _gallery_html(service: DeskCameraService) -> str:
   .note {{ color: var(--ink-dim); }}
   .size {{ margin-bottom: 4px; }}
   .meta .btn {{ align-self: flex-start; }}
+  .cameras {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 14px; }}
+  .cam {{ padding: 10px; display: flex; flex-direction: column; gap: 6px; max-width: 560px; }}
+  .cam-head {{ display: flex; align-items: center; gap: 8px; }}
+  .cam-head .micro {{ flex: 1; }}
+  .cam-device {{ overflow-wrap: anywhere; }}
+  .cam-stage {{ background: var(--bg-sunken); border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }}
+  .cam-stage img {{ width: 100%; height: 100%; object-fit: contain; display: block; }}
+  .cam-empty {{ padding: 12px; }}
+  .cam-meta {{ min-height: 18px; display: flex; flex-direction: column; gap: 2px; }}
+  .cam .btn {{ align-self: flex-start; }}
 </style>
 </head>
 <body>
 <div class="top">
 <h1 class="lede">desk-camera</h1>
 <span class="pill info" id="count">{len(frames)} frames</span>
-<button id="capture" class="btn primary" onclick="shoot()">Capture now</button>
+</div>
+<div class="cameras">{camera_cards}
 </div>
 <div class="card live">
   <div class="live-head">
     <span class="live-dot" id="live-dot"></span>
-    <span class="micro">Live view</span>
+    <span class="micro">Overhead live view</span>
     <span id="live-status" class="live-status hint">starting…</span>
     <button id="live-toggle" class="btn" onclick="toggleLive()">Pause</button>
   </div>
@@ -407,6 +504,7 @@ startLive();
 
 async function shoot() {{
   const b = document.getElementById('capture');
+  const label = b.textContent;
   b.disabled = true; b.textContent = 'Capturing…';
   liveOn = false;
   liveImg.src = '';
@@ -414,11 +512,43 @@ async function shoot() {{
   try {{
     const r = await fetch('/api/capture', {{method: 'POST'}});
     if (r.ok) {{ location.reload(); return; }}
-    alert('capture failed: ' + r.status);
+    let msg = 'capture failed: HTTP ' + r.status;
+    try {{ const j = await r.json(); if (j.error) msg = j.error; }} catch (e) {{}}
+    alert(msg);
   }} catch (e) {{ alert('capture failed: ' + e); }}
-  b.disabled = false; b.textContent = 'Capture now';
+  b.disabled = false; b.textContent = label;
   liveOn = true; liveDot.classList.remove('paused'); liveToggle.textContent = 'Pause'; startLive();
 }}
+async function shootKiyo() {{
+  const b = document.getElementById('capture-kiyo');
+  const label = b.textContent;
+  b.disabled = true; b.textContent = 'Capturing…';
+  try {{
+    const r = await fetch('/api/capture/kiyo', {{method: 'POST'}});
+    if (r.ok) {{ location.reload(); return; }}
+    let msg = 'Kiyo capture failed: HTTP ' + r.status;
+    try {{ const j = await r.json(); if (j.error) msg = j.error; }} catch (e) {{}}
+    alert(msg);
+  }} catch (e) {{ alert('Kiyo capture failed: ' + e); }}
+  b.disabled = false; b.textContent = label;
+  refreshCameras();
+}}
+const STATUS_CLASS_BY_STATE = {{available: 'ok', busy: 'warn', absent: 'bad'}};
+async function refreshCameras() {{
+  try {{
+    const r = await fetch('/api/cameras');
+    if (!r.ok) return;
+    const data = await r.json();
+    for (const key of Object.keys(data)) {{
+      const el = document.getElementById('status-' + key);
+      if (!el) continue;
+      const st = data[key].status || 'unknown';
+      el.textContent = st;
+      el.className = ('pill ' + (STATUS_CLASS_BY_STATE[st] || '')).trim();
+    }}
+  }} catch (e) {{}}
+}}
+setInterval(refreshCameras, 10000);
 async function del(id) {{
   if (!confirm('Delete ' + id + '?')) return;
   const r = await fetch('/api/frames/' + encodeURIComponent(id) + '/delete', {{method: 'POST'}});
@@ -554,6 +684,18 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             return RedirectResponse("/", status_code=303)
         return JSONResponse(frame)
 
+    async def capture_kiyo_now(_request: Request) -> Response:
+        try:
+            frame = await run_in_threadpool(service.capture_kiyo_image)
+        except CaptureError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if _wants_html(_request):
+            return RedirectResponse("/", status_code=303)
+        return JSONResponse(frame)
+
+    async def cameras(_request: Request) -> JSONResponse:
+        return JSONResponse(await run_in_threadpool(service.cameras))
+
     async def apple_touch_icon(_request: Request) -> Response:
         return Response(content=render_png(180), media_type="image/png")
 
@@ -577,6 +719,8 @@ def create_http_app(service: DeskCameraService) -> Starlette:
             Route("/icon.png", apple_touch_icon, methods=["GET"]),
             Route("/api/frames/{frame_id}/delete", delete_frame, methods=["POST"]),
             Route("/api/capture", capture_now, methods=["POST"]),
+            Route("/api/capture/kiyo", capture_kiyo_now, methods=["POST"]),
+            Route("/api/cameras", cameras, methods=["GET"]),
             Route("/api/preview.jpg", preview, methods=["GET"]),
             Route("/api/live.mjpg", live_stream, methods=["GET"]),
         ]

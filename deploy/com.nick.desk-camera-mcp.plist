@@ -51,6 +51,14 @@
     <string>/opt/homebrew/bin/imagesnap</string>
     <key>DESK_CAMERA_CAPTURE_TIMEOUT</key>
     <string>90</string>
+    <key>DESK_CAMERA_KIYO_DEVICE</key>
+    <string>Razer Kiyo Pro Ultra</string>
+    <key>DESK_CAMERA_KIYO_CAPTURE_TIMEOUT</key>
+    <string>30</string>
+    <key>DESK_CAMERA_KIYO_MAX_SIZE</key>
+    <string>1920x1080</string>
+    <key>DESK_CAMERA_DEVICES_HELPER</key>
+    <string>/Users/nick/.local/share/desk-camera/bin/deskcam-devices</string>
   </dict>
 
   <key>RunAtLoad</key>

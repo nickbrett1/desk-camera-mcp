@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import subprocess
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,8 +17,8 @@ from typing import Any
 from . import __version__
 from .capture import CaptureError, capture_to_file, resolve_launcher
 from .config import Config
-from .jpeg import jpeg_dimensions
-from .store import Store, new_id
+from .jpeg import InvalidJpegError, jpeg_dimensions, jpeg_luma_extrema
+from .store import DEFAULT_CAMERA, Store, new_id
 from .timeparse import format_utc, parse_since, parse_until
 
 # Serialises pause-around-capture across captures; the capture lock itself is
@@ -74,6 +76,8 @@ class DeskCameraService:
         self._live_viewer_seq = 0
         self._live_captures = 0
         self._live_reaper: threading.Thread | None = None
+        self._status_lock = threading.Lock()
+        self._status_cache: tuple[float, dict[str, Any]] | None = None
 
     # -- live preview ---------------------------------------------------
 
@@ -225,8 +229,21 @@ class DeskCameraService:
 
     # -- capture --------------------------------------------------------
 
-    def capture_image(
-        self, label: str | None = None, note: str | None = None
+    def _capture_frame(
+        self,
+        camera: str,
+        *,
+        label: str | None,
+        note: str | None,
+        device: str,
+        timeout: float,
+        launcher: str,
+        request_path: Path,
+        jpegtran: str | None,
+        max_size: str | None = None,
+        helper_label: str | None = None,
+        black_max_luma: int = 0,
+        pause_live: bool = True,
     ) -> dict[str, Any]:
         label = _check_text("label", label, MAX_LABEL_LEN)
         note = _check_text("note", note, MAX_NOTE_LEN)
@@ -237,19 +254,34 @@ class DeskCameraService:
         final_path = self.store.frame_path(frame_id, captured_at)
         tmp_path = final_path.with_name(f".tmp-{frame_id}.jpg")
 
+        kwargs: dict[str, Any] = {
+            "imagesnap": self.config.imagesnap,
+            "device": device,
+            "timeout": timeout,
+            "launcher": launcher,
+            "request_path": request_path,
+            "jpegtran": jpegtran,
+            "max_size": max_size,
+        }
+        if helper_label:
+            kwargs["helper_label"] = helper_label
+
         try:
-            with self._live_paused():
-                capture_to_file(
-                    tmp_path,
-                    imagesnap=self.config.imagesnap,
-                    device=self.config.device,
-                    timeout=self.config.capture_timeout,
-                    launcher=self.launcher,
-                    request_path=self.config.capture_request,
-                    jpegtran=self.config.jpegtran,
-                )
+            ctx = self._live_paused() if pause_live else nullcontext()
+            with ctx:
+                capture_to_file(tmp_path, **kwargs)
             data = tmp_path.read_bytes()
             width, height = jpeg_dimensions(data)
+            if black_max_luma > 0:
+                try:
+                    _lo, hi, mean = jpeg_luma_extrema(data)
+                except InvalidJpegError:
+                    hi, mean = None, None
+                if hi is not None and hi <= black_max_luma:
+                    raise CaptureError(
+                        f"captured frame is black (max luminance {hi}, mean {mean:.1f}) — "
+                        "the privacy shutter may be closed or the lens is covered"
+                    )
             sha256 = hashlib.sha256(data).hexdigest()
             os.replace(tmp_path, final_path)
         except Exception:
@@ -270,6 +302,7 @@ class DeskCameraService:
             size_bytes=len(data),
             sha256=sha256,
             path=final_path,
+            camera=camera,
         )
         try:
             self.store.prune(now)
@@ -277,6 +310,61 @@ class DeskCameraService:
             # Pruning must never fail a capture that already landed.
             pass
         return frame
+
+    def capture_image(
+        self, label: str | None = None, note: str | None = None
+    ) -> dict[str, Any]:
+        """Capture from the overhead desk camera (UVC Camera)."""
+        return self._capture_frame(
+            DEFAULT_CAMERA,
+            label=label,
+            note=note,
+            device=self.config.device,
+            timeout=self.config.capture_timeout,
+            launcher=self.launcher,
+            request_path=self.config.capture_request,
+            jpegtran=self.config.jpegtran,
+            pause_live=True,
+        )
+
+    def capture_kiyo_image(
+        self, label: str | None = None, note: str | None = None
+    ) -> dict[str, Any]:
+        """Capture from the Razer Kiyo Pro Ultra (face/eye-level camera).
+
+        Pre-checks the device status so a busy or absent camera fails fast with
+        a clear error instead of waiting out the capture timeout; the capture
+        itself runs through its own launchd helper (same TCC-granted binary,
+        separate job) at <=1080p with no 180-degree rotation.
+        """
+        label = _check_text("label", label, MAX_LABEL_LEN)
+        note = _check_text("note", note, MAX_NOTE_LEN)
+        status = self.camera_status(force=True)["kiyo"]
+        device = self.config.kiyo_device
+        if status["status"] == "absent":
+            raise CaptureError(
+                f"kiyo camera absent: {device!r} was not found — it may be "
+                "unplugged, or the monitor KVM is switched to the laptop"
+            )
+        if status["status"] == "busy":
+            raise CaptureError(
+                f"kiyo camera busy: {device!r} is in use by another application "
+                "(e.g. Teams/Meet) — close it and retry"
+            )
+        return self._capture_frame(
+            "kiyo",
+            label=label,
+            note=note,
+            device=device,
+            timeout=self.config.kiyo_capture_timeout,
+            launcher=self.launcher,
+            request_path=self.config.kiyo_capture_request,
+            jpegtran=None,  # face-level camera is upright, unlike the clamp
+            max_size=self.config.kiyo_max_size,
+            helper_label=self.config.kiyo_helper_label,
+            black_max_luma=self.config.kiyo_black_max_luma,
+            pause_live=False,  # live view is the overhead camera only
+        )
 
     def preview_image(self) -> tuple[bytes, str]:
         """Capture a preview frame without storing it (the gallery live view).
@@ -299,21 +387,112 @@ class DeskCameraService:
         data = dest.read_bytes()
         return data, format_utc(datetime.now(UTC))
 
+    # -- camera status --------------------------------------------------
+
+    def _probe_devices(self) -> list[dict[str, Any]] | None:
+        """Enumerate AVFoundation video devices via the status helper.
+
+        Returns ``None`` when the helper is unavailable or fails (Linux/tests,
+        helper missing) as distinct from an empty list (helper ran, no cameras).
+        Device discovery opens no capture session, so it needs no TCC grant.
+        """
+        helper = self.config.devices_helper
+        if not Path(helper).is_file():
+            return None
+        try:
+            proc = subprocess.run(
+                [helper, "--json"],
+                capture_output=True,
+                text=True,
+                timeout=self.config.status_timeout,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode != 0:
+            return None
+        try:
+            data = json.loads(proc.stdout or "[]")
+        except ValueError:
+            return None
+        if not isinstance(data, list):
+            return None
+        return data
+
+    @staticmethod
+    def _device_status(
+        devices: list[dict[str, Any]] | None, selector: str
+    ) -> tuple[str, dict[str, Any] | None]:
+        if devices is None:
+            return "unknown", None
+        match = next(
+            (
+                d
+                for d in devices
+                if d.get("name") == selector or d.get("uniqueID") == selector
+            ),
+            None,
+        )
+        if match is None:
+            return "absent", None
+        if match.get("inUse"):
+            return "busy", match
+        return "available", match
+
+    def camera_status(self, *, force: bool = False) -> dict[str, Any]:
+        """Presence/busy status for both cameras (cached briefly)."""
+        now = time.monotonic()
+        with self._status_lock:
+            if (
+                not force
+                and self._status_cache is not None
+                and now - self._status_cache[0] < self.config.status_cache_seconds
+            ):
+                return self._status_cache[1]
+            devices = self._probe_devices()
+            result: dict[str, Any] = {}
+            for key, label, selector in (
+                ("overhead", "Overhead", self.config.device),
+                ("kiyo", "Kiyo", self.config.kiyo_device),
+            ):
+                status, match = self._device_status(devices, selector)
+                entry: dict[str, Any] = {
+                    "label": label,
+                    "device": selector,
+                    "status": status,
+                }
+                if match is not None:
+                    entry["unique_id"] = match.get("uniqueID")
+                if devices is None:
+                    entry["detail"] = "status helper unavailable"
+                result[key] = entry
+            self._status_cache = (now, result)
+            return result
+
+    def cameras(self, *, force_status: bool = False) -> dict[str, Any]:
+        """Status plus latest snapshot metadata for each camera (the UI card)."""
+        status = self.camera_status(force=force_status)
+        for key in status:
+            status[key]["latest"] = self.store.latest(camera=key)
+        return status
+
     # -- reads ----------------------------------------------------------
 
-    def latest_image(self) -> dict[str, Any] | None:
-        return self.store.latest()
+    def latest_image(self, camera: str | None = None) -> dict[str, Any] | None:
+        return self.store.latest(camera=camera)
 
     def list_images(
         self,
         limit: int | None = None,
         since: str | None = None,
         until: str | None = None,
+        camera: str | None = None,
     ) -> list[dict[str, Any]]:
         return self.store.list_images(
             limit=_clamp_limit(limit),
             since=parse_since(since),
             until=parse_until(until),
+            camera=camera,
         )
 
     def get_image(self, frame_id: str) -> dict[str, Any] | None:
@@ -326,6 +505,7 @@ class DeskCameraService:
         since: str | None = None,
         until: str | None = None,
         limit: int | None = None,
+        camera: str | None = None,
     ) -> list[dict[str, Any]]:
         return self.store.find_images(
             label=label,
@@ -333,6 +513,7 @@ class DeskCameraService:
             since=parse_since(since),
             until=parse_until(until),
             limit=_clamp_limit(limit),
+            camera=camera,
         )
 
     # -- delete ---------------------------------------------------------
@@ -381,6 +562,14 @@ class DeskCameraService:
                 "uptime_seconds": round(time.time() - self.started_at, 3),
                 "version": __version__,
                 "live": self.live_status(),
+                "cameras": {
+                    key: {
+                        "label": spec["label"],
+                        "device": spec["device"],
+                        "status": spec["status"],
+                    }
+                    for key, spec in self.camera_status().items()
+                },
             }
         )
         return data

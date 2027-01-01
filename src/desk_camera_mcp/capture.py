@@ -47,9 +47,19 @@ def imagesnap_available(imagesnap: str) -> bool:
     return Path(imagesnap).is_file() or shutil.which(imagesnap) is not None
 
 
-def build_command(imagesnap: str, device: str, dest: Path) -> list[str]:
+def build_command(
+    imagesnap: str,
+    device: str,
+    dest: Path,
+    *,
+    max_size: str | None = None,
+) -> list[str]:
     # Always select the camera by AVFoundation name; never by index.
-    return [imagesnap, "-d", device, "-w", "1", str(dest)]
+    cmd = [imagesnap, "-d", device, "-w", "1"]
+    if max_size:
+        cmd += ["-s", max_size]
+    cmd.append(str(dest))
+    return cmd
 
 
 def resolve_launcher(configured: str, *, platform: str | None = None) -> str:
@@ -74,9 +84,14 @@ def _cleanup(*paths: Path) -> None:
 
 
 def _run_direct(
-    dest: Path, *, imagesnap: str, device: str, timeout: float
+    dest: Path,
+    *,
+    imagesnap: str,
+    device: str,
+    timeout: float,
+    max_size: str | None = None,
 ) -> tuple[int, str]:
-    cmd = build_command(imagesnap, device, dest)
+    cmd = build_command(imagesnap, device, dest, max_size=max_size)
     try:
         proc = subprocess.run(
             cmd,
@@ -88,7 +103,10 @@ def _run_direct(
     except FileNotFoundError as exc:
         raise CaptureError(f"imagesnap not found at {imagesnap}") from exc
     except subprocess.TimeoutExpired as exc:
-        raise CaptureError(f"imagesnap timed out after {timeout:g}s") from exc
+        raise CaptureError(
+            f"imagesnap timed out after {timeout:g}s — the camera may be busy "
+            "(in use by another application)"
+        ) from exc
     return proc.returncode, (proc.stderr or proc.stdout or "").strip()
 
 
@@ -116,6 +134,20 @@ def _helper_state(label: str) -> tuple[bool, int | None]:
     return running, status
 
 
+def _stop_helper(target: str) -> None:
+    """Best-effort SIGTERM to a timed-out capture helper so it lets go of the camera."""
+    try:
+        subprocess.run(
+            ["/bin/launchctl", "kill", "SIGTERM", target],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        pass
+
+
 def _run_launchctl(
     dest: Path,
     *,
@@ -123,6 +155,8 @@ def _run_launchctl(
     device: str,
     timeout: float,
     request_path: Path | None = None,
+    helper_label: str = HELPER_LABEL,
+    stderr_log: Path | None = None,
 ) -> tuple[int, str]:
     """Trigger the capture helper LaunchAgent and wait for its exit status."""
     req = request_path or DEFAULT_REQUEST_PATH
@@ -131,7 +165,7 @@ def _run_launchctl(
     tmp.write_text(str(dest))
     os.replace(tmp, req)
 
-    target = f"gui/{os.getuid()}/{HELPER_LABEL}"
+    target = f"gui/{os.getuid()}/{helper_label}"
     try:
         proc = subprocess.run(
             ["/bin/launchctl", "kickstart", "-k", target],
@@ -145,7 +179,7 @@ def _run_launchctl(
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
         raise CaptureError(
-            f"capture helper {HELPER_LABEL} is not loaded or did not start: {detail}"
+            f"capture helper {helper_label} is not loaded or did not start: {detail}"
         )
 
     start = time.monotonic()
@@ -153,7 +187,7 @@ def _run_launchctl(
     saw_running = False
     status: int | None = None
     while time.monotonic() < deadline:
-        running, status = _helper_state(HELPER_LABEL)
+        running, status = _helper_state(helper_label)
         if running:
             saw_running = True
         elif saw_running:
@@ -167,11 +201,16 @@ def _run_launchctl(
             break
         time.sleep(0.15)
     else:
-        raise CaptureError(f"imagesnap timed out after {timeout:g}s")
+        _stop_helper(target)
+        raise CaptureError(
+            f"capture of {device!r} timed out after {timeout:g}s — the camera may "
+            "be absent, in use by another application (e.g. Teams/Meet), or "
+            "blocked by macOS camera permission"
+        )
 
     detail = ""
     if status != 0:
-        log = req.parent / "capture-stderr.log"
+        log = stderr_log or (req.parent / "capture-stderr.log")
         if log.exists():
             detail = log.read_text(errors="replace")[-2000:].strip()
     return status or 0, detail
@@ -186,6 +225,9 @@ def capture_to_file(
     launcher: str = "direct",
     request_path: Path | None = None,
     jpegtran: str | None = None,
+    max_size: str | None = None,
+    helper_label: str = HELPER_LABEL,
+    stderr_log: Path | None = None,
 ) -> None:
     """Run imagesnap into ``dest`` and verify the result is a real JPEG.
 
@@ -201,6 +243,10 @@ def capture_to_file(
         kwargs: dict[str, object] = {}
         if launcher == "launchctl":
             kwargs["request_path"] = request_path
+            kwargs["helper_label"] = helper_label
+            kwargs["stderr_log"] = stderr_log
+        else:
+            kwargs["max_size"] = max_size
         returncode, detail = run(
             dest, imagesnap=imagesnap, device=device, timeout=timeout, **kwargs
         )

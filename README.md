@@ -24,6 +24,7 @@ past images.
 | Tool | Arguments | Returns |
 |------|-----------|---------|
 | `capture_image` | `label?`, `note?` | image content block + metadata text (id, path, dimensions, bytes) |
+| `capture_kiyo_image` | `label?`, `note?` | same, from the optional Razer Kiyo Pro Ultra (face/eye-level) camera — separate tool so it can be allowlisted independently; fails clearly if absent/busy/shutter-closed |
 | `latest_image` | — | newest frame as image + metadata |
 | `list_images` | `limit?`, `since?`, `until?` | metadata only, newest first |
 | `get_image` | `id` | image + metadata |
@@ -43,11 +44,13 @@ past images.
 |-------|---------|
 | `GET /healthz` | `{"status":"ok"}` |
 | `GET /stats` | frame count, total bytes, oldest/newest `captured_at`, retention cap, uptime, and `live` (`fresh`, `age_seconds`, `paused`, `stalled` — the live-helper health) — drives a Homepage `customapi` widget |
-| `GET /` | viewer gallery (grouped into collapsible local-day folders, newest first, thumbnails, label/note, delete button, Capture now with live view and an Expand button for full-screen) |
+| `GET /` | viewer gallery: camera cards for overhead + Kiyo (latest snapshot, per-camera Capture button, available/busy/absent status), overhead live view with Expand button, and frames grouped into collapsible local-day folders |
 | `GET /frames/<id>.jpg` | the JPEG |
 | `GET /theme.css` | the house design-language theme (`@nb/theme`, lifted verbatim from `ui-registry`) |
 | `POST /api/frames/<id>/delete` | delete row + file |
-| `POST /api/capture` | capture a frame now (same path as `capture_image`); frame is stored |
+| `POST /api/capture` | capture a frame now from the overhead camera (same path as `capture_image`); frame is stored |
+| `POST /api/capture/kiyo` | capture a frame now from the Kiyo camera (same path as `capture_kiyo_image`); returns 502 with a clear `error` if absent/busy/shutter-closed |
+| `GET /api/cameras` | per-camera status (`available`/`busy`/`absent`/`unknown`) and latest frame metadata |
 | `GET /api/preview.jpg` | live-view frame: latest frame from the live helper if fresh, else a one-shot capture; never stored; `no-store`, `X-Captured-At` |
 | `GET /api/live.mjpg` | live-view stream: multipart MJPEG fed by the live helper (~15 fps) |
 | `GET /apple-touch-icon.png`, `/icon.png` | generated app icon |
@@ -67,6 +70,13 @@ past images.
 | `DESK_CAMERA_JPEGTRAN` | `/opt/homebrew/bin/jpegtran` | lossless 180° rotation of each capture (`jpeg-turbo`) |
 | `DESK_CAMERA_CAPTURE_TIMEOUT` | `90` | seconds (a cold-wake capture takes 36–45 s) |
 | `DESK_CAMERA_CAPTURE_LAUNCHER` | `auto` | `auto` → `launchctl` on macOS, `direct` elsewhere (see below) |
+| `DESK_CAMERA_KIYO_DEVICE` | `Razer Kiyo Pro Ultra` | AVFoundation name (or uniqueID) of the second camera; never an index |
+| `DESK_CAMERA_KIYO_HELPER_LABEL` | `com.nick.desk-camera-capture-kiyo` | LaunchAgent label for the Kiyo capture helper |
+| `DESK_CAMERA_KIYO_CAPTURE_TIMEOUT` | `30` | seconds; bounded so a busy/blocked camera errors rather than hangs |
+| `DESK_CAMERA_KIYO_MAX_SIZE` | `1920x1080` | resolution cap passed as `-s` on the direct path (the plist pins `-s 1920x1080`) |
+| `DESK_CAMERA_KIYO_CAPTURE_REQUEST` | `<data_dir>/.capture-request-kiyo` | request file for the Kiyo helper job |
+| `DESK_CAMERA_KIYO_BLACK_MAX_LUMA` | `16` | max-luminance threshold (0–255) for the privacy-shutter black-frame check; 0 disables |
+| `DESK_CAMERA_DEVICES_HELPER` | `~/.local/share/desk-camera/bin/deskcam-devices` | status helper (enumerates AVFoundation devices, no TCC needed) |
 
 ### Capture on macOS: launchd must own the imagesnap process
 
@@ -128,6 +138,37 @@ and the helper resumes — unless no one is watching, in which case the pause
 stays set. If the helper is not running (Linux/tests, or the LaunchAgent is
 not installed), `/api/preview.jpg` falls back to the old one-shot capture and
 the pause step is a no-op.
+
+### Second camera: Razer Kiyo Pro Ultra (optional)
+
+`capture_kiyo_image` captures a still from the face/eye-level Razer Kiyo Pro
+Ultra (on the Mac Studio's Dell monitor hub, eventually on a magic arm). It is
+on demand only — there is no live stream for it — and deliberately a **separate
+tool** so an agent allowlist can include one camera without the other.
+
+- Selected by AVFoundation name (`Razer Kiyo Pro Ultra`, or a uniqueID set in
+  `DESK_CAMERA_KIYO_DEVICE`), never by device index (indices shift as USB
+  devices come and go).
+- Captured at **≤1920x1080** (`-s 1920x1080`) — the Kiyo is 4K-capable but
+  1080p is plenty. It is upright, so its frames are **not** rotated 180°.
+- Runs through its own LaunchAgent (`com.nick.desk-camera-capture-kiyo`) that
+  invokes the same TCC-granted `deskcam-capture` binary, so no second camera
+  permission is needed and a Kiyo capture does not block behind the overhead
+  camera's live stream.
+- **Graceful failures** (clear error, bounded wait): camera absent/unplugged/KVM
+  switched to laptop is rejected before capture (`kiyo camera absent…`); a busy
+  camera (`isInUseByAnotherApplication`, e.g. Teams/Meet) is rejected with
+  `kiyo camera busy…`; a capture that still times out is bounded by the 30 s
+  timeout (the helper job is stopped so it releases the device); a shutter-closed
+  frame (all-black JPEG, max luminance ≤ `DESK_CAMERA_KIYO_BLACK_MAX_LUMA`) is
+  detected and rejected with a privacy-shutter error instead of storing black.
+- Device status comes from `deskcam-devices --json` (`swift/deskcam_devices.swift`),
+  which enumerates AVFoundation devices without opening a capture session and so
+  needs no TCC grant. Status is `available`, `busy`, `absent`, or `unknown`
+  (helper unavailable, e.g. in the Linux CI container).
+- Frames carry a `camera` column (`overhead` / `kiyo`) in the store; existing
+  rows migrate to `overhead`. `latest_image` (newest overall) and the six
+  original tools are unchanged.
 
 ### Rotation and resolution
 

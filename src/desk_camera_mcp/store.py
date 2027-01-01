@@ -21,14 +21,22 @@ CREATE TABLE IF NOT EXISTS frames (
   height      INTEGER,
   bytes       INTEGER,
   sha256      TEXT,
-  path        TEXT
+  path        TEXT,
+  camera      TEXT NOT NULL DEFAULT 'overhead'
 );
+"""
+
+_INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_frames_captured_at ON frames (captured_at DESC);
+CREATE INDEX IF NOT EXISTS idx_frames_camera_captured_at
+  ON frames (camera, captured_at DESC);
 """
 
 _COLUMNS = (
-    "id, captured_at, label, note, width, height, bytes, sha256, path"
+    "id, captured_at, label, note, width, height, bytes, sha256, path, camera"
 )
+
+DEFAULT_CAMERA = "overhead"
 
 
 def new_id(now: datetime | None = None) -> str:
@@ -58,7 +66,21 @@ class Store:
         self.frames_dir.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            self._migrate_camera_column(conn)
+            conn.executescript(_INDEXES)
         self.migrate_layout()
+
+    def _migrate_camera_column(self, conn: sqlite3.Connection) -> None:
+        """Add the ``camera`` column to stores created before the Kiyo camera.
+
+        Existing rows predate the second camera and belong to the overhead
+        camera, which is the column default.
+        """
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(frames)")}
+        if "camera" not in cols:
+            conn.execute(
+                "ALTER TABLE frames ADD COLUMN camera TEXT NOT NULL DEFAULT 'overhead'"
+            )
 
     # -- layout ---------------------------------------------------------
 
@@ -149,10 +171,11 @@ class Store:
         size_bytes: int,
         sha256: str,
         path: Path,
+        camera: str = DEFAULT_CAMERA,
     ) -> dict[str, Any]:
         with self._connect() as conn:
             conn.execute(
-                f"INSERT INTO frames ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO frames ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     frame_id,
                     captured_at,
@@ -163,6 +186,7 @@ class Store:
                     size_bytes,
                     sha256,
                     str(path),
+                    camera,
                 ),
             )
         frame = self.get(frame_id)
@@ -240,11 +264,18 @@ class Store:
             ).fetchone()
         return _row_to_dict(row) if row else None
 
-    def latest(self) -> dict[str, Any] | None:
+    def latest(self, camera: str | None = None) -> dict[str, Any] | None:
         with self._connect() as conn:
-            row = conn.execute(
-                f"SELECT {_COLUMNS} FROM frames ORDER BY captured_at DESC, id DESC LIMIT 1"
-            ).fetchone()
+            if camera is None:
+                row = conn.execute(
+                    f"SELECT {_COLUMNS} FROM frames ORDER BY captured_at DESC, id DESC LIMIT 1"
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    f"SELECT {_COLUMNS} FROM frames WHERE camera = ? "
+                    "ORDER BY captured_at DESC, id DESC LIMIT 1",
+                    (camera,),
+                ).fetchone()
         return _row_to_dict(row) if row else None
 
     def list_images(
@@ -253,9 +284,13 @@ class Store:
         limit: int = 20,
         since: str | None = None,
         until: str | None = None,
+        camera: str | None = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
+        if camera is not None:
+            clauses.append("camera = ?")
+            params.append(camera)
         if since is not None:
             clauses.append("captured_at >= ?")
             params.append(since)
@@ -280,9 +315,13 @@ class Store:
         since: str | None = None,
         until: str | None = None,
         limit: int = 20,
+        camera: str | None = None,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
+        if camera is not None:
+            clauses.append("camera = ?")
+            params.append(camera)
         if label is not None:
             clauses.append("label = ?")
             params.append(label)

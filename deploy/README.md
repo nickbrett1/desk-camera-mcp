@@ -18,21 +18,35 @@ dir="$HOME/.local/share/desk-camera-mcp"; mkdir -p "$dir"
 curl -fsSL https://github.com/nickbrett1/desk-camera-mcp/releases/latest/download/fetch-launch.sh \
   -o "$dir/fetch-launch.sh" && chmod +x "$dir/fetch-launch.sh"
 cp deploy/com.nick.desk-camera-mcp.plist deploy/com.nick.desk-camera-capture.plist \
+   deploy/com.nick.desk-camera-capture-kiyo.plist \
    deploy/com.nick.desk-camera-live.plist ~/Library/LaunchAgents/
 plutil -lint ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist \
   ~/Library/LaunchAgents/com.nick.desk-camera-capture.plist \
+  ~/Library/LaunchAgents/com.nick.desk-camera-capture-kiyo.plist \
   ~/Library/LaunchAgents/com.nick.desk-camera-live.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-live.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-capture.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-capture-kiyo.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.nick.desk-camera-mcp.plist
 ```
 
-Then build the 4K capture helper (once; see "Capture and TCC" below):
+Then build the capture helpers (see "Capture and TCC" below):
 
 ```bash
 mkdir -p ~/.local/share/desk-camera/bin
 swiftc -O -o ~/.local/share/desk-camera/bin/deskcam-capture swift/deskcam_capture.swift
+swiftc -O -o ~/.local/share/desk-camera/bin/deskcam-devices swift/deskcam_devices.swift
 ```
+
+`deskcam-devices` only enumerates AVFoundation devices for status (available /
+busy / absent); it opens no capture session and needs no TCC grant. Rebuild it
+freely — the TCC grant applies to `deskcam-capture`, which should NOT be rebuilt
+unless you are prepared to re-apply its Camera permission (see TCC below).
+
+The Kiyo helper (`com.nick.desk-camera-capture-kiyo`) runs the same
+`deskcam-capture` binary with `-d "Razer Kiyo Pro Ultra" -w 1 -s 1920x1080` and
+its own request file (`.capture-request-kiyo`), so it inherits the existing TCC
+grant and the overhead camera is untouched.
 
 Before the first release exists, point `ProgramArguments` at the venv python
 instead (`/Users/nick/.local/share/desk-camera/venv/bin/python -m desk_camera_mcp`)

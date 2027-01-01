@@ -52,6 +52,20 @@ class Config:
     # Lossless JPEG 180-degree rotation applied to every capture (the desk
     # camera is mounted upside down). Empty string disables rotation.
     jpegtran: str = "/opt/homebrew/bin/jpegtran"
+    # Optional second camera: Razer Kiyo Pro Ultra (face/eye-level, upright).
+    # Selected by AVFoundation name (or uniqueID); never by index.
+    kiyo_device: str = "Razer Kiyo Pro Ultra"
+    kiyo_helper_label: str = "com.nick.desk-camera-capture-kiyo"
+    kiyo_capture_timeout: float = 30.0
+    kiyo_max_size: str = "1920x1080"
+    # Mean-luminance / max-luminance thresholds for the "is the privacy shutter
+    # closed?" black-frame check. 0 disables the check.
+    kiyo_black_max_luma: int = 16
+    # Camera status helper (enumerates AVFoundation devices without opening a
+    # camera session, so it needs no TCC grant). Absent on Linux/tests.
+    devices_helper: str = str(Path.home() / ".local/share/desk-camera/bin/deskcam-devices")
+    status_timeout: float = 5.0
+    status_cache_seconds: float = 3.0
 
     @property
     def db_path(self) -> Path:
@@ -84,6 +98,14 @@ class Config:
             return Path(raw).expanduser()
         return self.data_dir / ".capture-request"
 
+    @property
+    def kiyo_capture_request(self) -> Path:
+        """Request file for the Kiyo capture helper LaunchAgent."""
+        raw = os.environ.get("DESK_CAMERA_KIYO_CAPTURE_REQUEST")
+        if raw:
+            return Path(raw).expanduser()
+        return self.data_dir / ".capture-request-kiyo"
+
     @classmethod
     def from_env(cls) -> Config:
         return cls(
@@ -103,5 +125,18 @@ class Config:
             capture_launcher=_env_str("DESK_CAMERA_CAPTURE_LAUNCHER", "auto"),
             jpegtran=os.environ.get(
                 "DESK_CAMERA_JPEGTRAN", "/opt/homebrew/bin/jpegtran"
+            ),
+            kiyo_device=_env_str("DESK_CAMERA_KIYO_DEVICE", "Razer Kiyo Pro Ultra"),
+            kiyo_helper_label=_env_str(
+                "DESK_CAMERA_KIYO_HELPER_LABEL", "com.nick.desk-camera-capture-kiyo"
+            ),
+            kiyo_capture_timeout=float(
+                _env_int("DESK_CAMERA_KIYO_CAPTURE_TIMEOUT", 30)
+            ),
+            kiyo_max_size=_env_str("DESK_CAMERA_KIYO_MAX_SIZE", "1920x1080"),
+            kiyo_black_max_luma=_env_int("DESK_CAMERA_KIYO_BLACK_MAX_LUMA", 16),
+            devices_helper=_env_str(
+                "DESK_CAMERA_DEVICES_HELPER",
+                str(Path.home() / ".local/share/desk-camera/bin/deskcam-devices"),
             ),
         )

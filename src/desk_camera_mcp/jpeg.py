@@ -82,3 +82,29 @@ def jpeg_dimensions(data: bytes) -> tuple[int, int]:
 def inspect_jpeg_file(path: Path) -> tuple[int, int]:
     data = path.read_bytes()
     return jpeg_dimensions(data)
+
+
+def jpeg_luma_extrema(data: bytes) -> tuple[int, int, float]:
+    """Return ``(min, max, mean)`` luminance of a JPEG (0-255 scale).
+
+    Used for the Kiyo privacy-shutter check: a shutter-closed frame is all
+    black (max luminance near zero), while any real scene has brighter pixels.
+    Requires Pillow; raises ``InvalidJpegError`` if the image cannot be decoded.
+    """
+    from io import BytesIO
+
+    try:
+        from PIL import Image
+    except ImportError as exc:  # pragma: no cover - dependency is declared
+        raise InvalidJpegError("Pillow is not installed") from exc
+    try:
+        with Image.open(BytesIO(data)) as img:
+            gray = img.convert("L")
+            gray.thumbnail((64, 64))
+            lo, hi = gray.getextrema()
+            hist = gray.histogram()
+            total = sum(hist)
+            mean = sum(i * n for i, n in enumerate(hist)) / total if total else 0.0
+            return int(lo), int(hi), float(mean)
+    except Exception as exc:  # Pillow raises a variety of decode errors
+        raise InvalidJpegError(f"could not decode JPEG: {exc}") from exc

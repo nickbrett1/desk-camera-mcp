@@ -40,3 +40,25 @@ def test_binds_tailnet_ip_only():
     assert env["DESK_CAMERA_HOST"] == "100.77.144.14"
     assert env["DESK_CAMERA_DEVICE"] == "UVC Camera"
     assert env["DESK_CAMERA_CAPTURE_TIMEOUT"] == "90"
+
+
+KIYO_PLIST = (
+    Path(__file__).resolve().parent.parent
+    / "deploy"
+    / "com.nick.desk-camera-capture-kiyo.plist"
+)
+
+
+def test_kiyo_capture_plist_selects_device_by_name_at_1080p():
+    with KIYO_PLIST.open("rb") as f:
+        data = plistlib.load(f)
+    assert data["Label"] == "com.nick.desk-camera-capture-kiyo"
+    script = data["ProgramArguments"][2]
+    assert "-d" in script and "DESK_CAMERA_KIYO_DEVICE" in script
+    assert "-s 1920x1080" in script
+    assert data["EnvironmentVariables"]["DESK_CAMERA_KIYO_DEVICE"] == (
+        "Razer Kiyo Pro Ultra"
+    )
+    # never a device index
+    assert "-i" not in script
+    assert data["RunAtLoad"] is False

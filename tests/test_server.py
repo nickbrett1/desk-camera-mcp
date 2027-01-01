@@ -15,6 +15,7 @@ from desk_camera_mcp.service import DeskCameraService
 
 EXPECTED_TOOLS = {
     "capture_image",
+    "capture_kiyo_image",
     "latest_image",
     "list_images",
     "get_image",
@@ -36,7 +37,7 @@ def app_service(config: Config, fake_imagesnap, tmp_path: Path):
     return DeskCameraService(cfg)
 
 
-def test_tool_list_is_exactly_the_six(app_service):
+def test_tool_list_is_exactly_the_expected_tools(app_service):
     mcp = build_mcp(app_service)
     tools = asyncio.run(mcp.list_tools())
     assert {t.name for t in tools} == EXPECTED_TOOLS
@@ -246,3 +247,68 @@ def test_mcp_endpoint_available_over_http(app_service):
     app = create_http_app(app_service)
     paths = [getattr(r, "path", "") for r in app.routes]
     assert "/mcp" in paths
+
+
+def test_capture_kiyo_tool_and_error(app_service, monkeypatch):
+    mcp = build_mcp(app_service)
+    result = asyncio.run(mcp.call_tool("capture_kiyo_image", {"label": "face"}))
+    content = getattr(result, "content", result)
+    assert any(c.type == "image" for c in content)
+    text = next(c for c in content if c.type == "text")
+    assert json.loads(text.text)["camera"] == "kiyo"
+
+    monkeypatch.setattr(app_service, "_probe_devices", lambda: [])
+    err = asyncio.run(mcp.call_tool("capture_kiyo_image", {}))
+    assert getattr(err, "isError", False) is True
+    text = getattr(err, "content", err)[0].text
+    assert "absent" in text
+
+
+def test_cameras_endpoint_and_gallery_shows_both_cameras(app_service, monkeypatch):
+    app_service.capture_image(label="desk shot")
+    app_service.capture_kiyo_image(label="face shot")
+    monkeypatch.setattr(
+        app_service,
+        "_probe_devices",
+        lambda: [
+            {"name": "UVC Camera", "uniqueID": "u1", "inUse": False},
+            {"name": "Razer Kiyo Pro Ultra", "uniqueID": "k1", "inUse": True},
+        ],
+    )
+    app_service.camera_status(force=True)
+    app = create_http_app(app_service)
+    with TestClient(app) as client:
+        page = client.get("/").text
+        assert 'id="capture"' in page
+        assert 'id="capture-kiyo"' in page
+        assert 'id="status-overhead"' in page
+        assert 'id="status-kiyo"' in page
+        assert "available" in page and "busy" in page
+        assert "/api/capture/kiyo" in page
+        assert "desk shot" in page and "face shot" in page
+
+        r = client.get("/api/cameras")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["overhead"]["status"] == "available"
+        assert data["kiyo"]["status"] == "busy"
+        assert data["kiyo"]["latest"]["label"] == "face shot"
+
+        # Busy Kiyo returns a clear error over HTTP, not a hang/500.
+        r = client.post("/api/capture/kiyo")
+        assert r.status_code == 502
+        assert "busy" in r.json()["error"]
+
+        # Once free again, the route captures and stores a kiyo frame.
+        monkeypatch.setattr(
+            app_service,
+            "_probe_devices",
+            lambda: [
+                {"name": "UVC Camera", "uniqueID": "u1", "inUse": False},
+                {"name": "Razer Kiyo Pro Ultra", "uniqueID": "k1", "inUse": False},
+            ],
+        )
+        app_service.camera_status(force=True)
+        r = client.post("/api/capture/kiyo")
+        assert r.status_code == 200
+        assert r.json()["camera"] == "kiyo"

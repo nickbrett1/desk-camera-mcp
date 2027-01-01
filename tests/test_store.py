@@ -170,3 +170,49 @@ def test_migrate_layout_moves_legacy_flat_files(tmp_path: Path):
     assert reopened.get(fid)["path"] == str(expected)
     # already-migrated rows are left alone
     assert Store(data_dir).migrate_layout() == []
+
+
+def test_camera_column_migration_and_filtering(tmp_path: Path):
+    import sqlite3
+
+    d = tmp_path / "legacy"
+    d.mkdir()
+    conn = sqlite3.connect(d / "desk-camera.db")
+    conn.executescript(
+        """
+        CREATE TABLE frames (
+          id TEXT PRIMARY KEY, captured_at TEXT NOT NULL, label TEXT, note TEXT,
+          width INTEGER, height INTEGER, bytes INTEGER, sha256 TEXT, path TEXT
+        );
+        INSERT INTO frames VALUES
+          ('20261217T100000-aaaa','2026-12-17T10:00:00+00:00','old',NULL,64,48,3,'x','/p.jpg');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(d)
+    legacy = store.get("20261217T100000-aaaa")
+    assert legacy["camera"] == "overhead"
+    assert store.latest(camera="kiyo") is None
+    assert store.latest(camera="overhead")["id"] == legacy["id"]
+
+    when = datetime(2026, 12, 17, 11, 0, 0, tzinfo=UTC)
+    _insert(store, 2, when=when)
+    store.insert_frame(
+        frame_id="20261217T110001-bbbb",
+        captured_at=format_utc(when),
+        label="k",
+        note=None,
+        width=64,
+        height=48,
+        size_bytes=1,
+        sha256="0" * 64,
+        path=store.frame_path("20261217T110001-bbbb", format_utc(when)),
+        camera="kiyo",
+    )
+    assert store.latest(camera="kiyo")["id"] == "20261217T110001-bbbb"
+    assert [r["id"] for r in store.list_images(camera="kiyo")] == [
+        "20261217T110001-bbbb"
+    ]
+    assert len(store.list_images(camera="overhead")) == 2

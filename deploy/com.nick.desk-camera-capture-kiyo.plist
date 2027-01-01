@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Capture helper LaunchAgent for the optional second camera: Razer Kiyo Pro Ultra.
+
+  Same pattern as com.nick.desk-camera-capture: `sh -c 'exec …'` so the capture
+  binary (deskcam-capture) is the job's process and inherits the TCC camera
+  grant. It is the SAME binary path as the overhead helper, so no new TCC grant
+  is needed. A separate LaunchAgent keeps the two cameras independent: a Kiyo
+  capture never serialises behind the overhead camera (and vice versa).
+
+  The device is selected by AVFoundation name, never by index (indices shift as
+  USB devices come and go). `-s 1920x1080` caps the capture at 1080p so the 4K
+  Kiyo is not grabbed at 4K. The Kiyo is upright, so no 180-degree rotation is
+  applied to its frames (the server passes no jpegtran for this camera).
+
+  No RunAtLoad / KeepAlive: the server triggers it per capture with
+  `launchctl kickstart -k gui/<uid>/com.nick.desk-camera-capture-kiyo` after
+  writing the destination path to the request file.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nick.desk-camera-capture-kiyo</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec "$DESK_CAMERA_IMAGESNAP" -d "$DESK_CAMERA_KIYO_DEVICE" -w 1 -s 1920x1080 "$(cat "$DESK_CAMERA_KIYO_CAPTURE_REQUEST")"</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>DESK_CAMERA_KIYO_DEVICE</key>
+    <string>Razer Kiyo Pro Ultra</string>
+    <key>DESK_CAMERA_IMAGESNAP</key>
+    <string>/Users/nick/.local/share/desk-camera/bin/deskcam-capture</string>
+    <key>DESK_CAMERA_KIYO_CAPTURE_REQUEST</key>
+    <string>/Users/nick/.local/share/desk-camera/.capture-request-kiyo</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>KeepAlive</key>
+  <false/>
+
+  <key>ThrottleInterval</key>
+  <integer>1</integer>
+
+  <key>StandardOutPath</key>
+  <string>/Users/nick/.local/share/desk-camera/capture-kiyo-stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/nick/.local/share/desk-camera/capture-kiyo-stderr.log</string>
+</dict>
+</plist>
