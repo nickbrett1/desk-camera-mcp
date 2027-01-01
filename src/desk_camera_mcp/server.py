@@ -181,7 +181,7 @@ def _camera_card(
         captured = html.escape(str(latest.get("captured_at") or ""))
         flabel = html.escape(str(latest.get("label") or ""))
         snapshot = (
-            f'<a href="/frames/{fid}.jpg" target="_blank">'
+            f'<a href="/frames/{fid}.jpg" onclick="return openViewer(event, \'{fid}\')">'
             f'<img src="/frames/{fid}.jpg" alt="{flabel or fid}" loading="lazy"></a>'
         )
         meta = (
@@ -217,7 +217,7 @@ def _frame_card(frame: dict[str, Any]) -> str:
     dims = f"{frame['width']}×{frame['height']}"
     return f"""
       <div class="card frame" data-captured-at="{captured}" data-camera="{camera}">
-        <a href="/frames/{fid}.jpg" target="_blank">
+        <a href="/frames/{fid}.jpg" onclick="return openViewer(event, '{fid}')">
           <img src="/frames/{fid}.jpg" alt="{label or fid}" loading="lazy">
         </a>
         <div class="meta">
@@ -333,8 +333,17 @@ def _gallery_html(service: DeskCameraService) -> str:
   .cam-group > summary .section-title {{ font-size: 1.05rem; }}
   #frames > p {{ margin: 0; }}
   .frame {{ overflow: hidden; }}
-  .frame > a {{ display: block; }}
+  .frame > a {{ display: block; cursor: zoom-in; }}
   .frame img {{ width: 100%; height: 180px; object-fit: cover; display: block; background: var(--bg-sunken); }}
+  /* In-page frame viewer: the standalone web app has no browser back button,
+     so tapping a frame opens an overlay with an explicit Close button (Esc,
+     backdrop tap and browser back also close it). */
+  .viewer {{ position: fixed; inset: 0; z-index: 2000; background: rgba(2, 6, 16, 0.94); display: flex; flex-direction: column; gap: 10px; padding: calc(10px + var(--safe-top)) calc(10px + var(--safe-right)) calc(10px + var(--safe-bottom)) calc(10px + var(--safe-left)); }}
+  .viewer[hidden] {{ display: none; }}
+  .viewer-bar {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+  .viewer-meta {{ flex: 1; min-width: 0; color: var(--ink-dim); overflow-wrap: anywhere; }}
+  .viewer-stage {{ flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }}
+  .viewer-stage img {{ max-width: 100%; max-height: 100%; object-fit: contain; display: block; background: var(--bg-sunken); border-radius: var(--radius-sm); }}
   .meta {{ padding: 10px; display: flex; flex-direction: column; gap: 3px; }}
   .id {{ color: var(--ink-muted); font-size: 11px; }}
   .when {{ color: var(--ink-faint); font-size: 11px; font-family: var(--mono); font-variant-numeric: tabular-nums; }}
@@ -378,6 +387,15 @@ def _gallery_html(service: DeskCameraService) -> str:
   </div>
 </div>
 <div id="frames">{body}
+</div>
+<div class="viewer" id="viewer" hidden role="dialog" aria-modal="true" aria-label="Frame viewer">
+  <div class="viewer-bar">
+    <button class="btn primary" id="viewer-close" type="button" onclick="closeViewer()">Close</button>
+    <div class="viewer-meta" id="viewer-meta"></div>
+  </div>
+  <div class="viewer-stage">
+    <img id="viewer-img" alt="">
+  </div>
 </div>
 <script>
 function fmtLocal(iso) {{
@@ -543,6 +561,56 @@ document.addEventListener('keydown', e => {{
   }}
 }});
 startLive();
+
+// In-page image viewer. The standalone web app has no browser chrome/back
+// button, so a frame opens in this overlay with its own Close button; Esc,
+// tapping the backdrop, and browser back (history entry) also close it.
+const viewer = document.getElementById('viewer');
+const viewerImg = document.getElementById('viewer-img');
+const viewerMeta = document.getElementById('viewer-meta');
+function openViewer(ev, fid) {{
+  // Let middle-click / cmd-click open the raw JPEG in a new tab as before.
+  if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button === 1)) return true;
+  if (ev) ev.preventDefault();
+  const link = ev && ev.currentTarget ? ev.currentTarget : null;
+  const card = link ? (link.closest('.card.frame') || link.closest('.cam')) : null;
+  viewerImg.src = '/frames/' + encodeURIComponent(fid) + '.jpg';
+  let alt = fid;
+  let meta = [];
+  if (card) {{
+    const label = card.querySelector('.label');
+    const note = card.querySelector('.note');
+    const time = card.querySelector('time.when');
+    if (label && label.textContent) {{ alt = label.textContent; meta.push(label.textContent); }}
+    if (note && note.textContent) meta.push(note.textContent);
+    if (time) meta.push(fmtLocal(time.getAttribute('datetime')));
+  }}
+  viewerImg.alt = alt;
+  viewerMeta.textContent = meta.join(' · ');
+  viewer.hidden = false;
+  if (history.state && history.state.viewer === fid) return false;
+  history.pushState({{viewer: fid}}, '', '#frame=' + encodeURIComponent(fid));
+  return false;
+}}
+function closeViewer(fromPop) {{
+  if (viewer.hidden) return;
+  viewer.hidden = true;
+  viewerImg.removeAttribute('src');
+  if (!fromPop && history.state && history.state.viewer) {{
+    history.back();
+  }} else if (!fromPop && location.hash.indexOf('#frame=') === 0) {{
+    history.replaceState(null, '', location.pathname + location.search);
+  }}
+}}
+viewer.addEventListener('click', ev => {{
+  if (ev.target === viewer || ev.target.classList.contains('viewer-stage')) closeViewer();
+}});
+window.addEventListener('popstate', () => {{
+  if (!viewer.hidden && !(history.state && history.state.viewer)) closeViewer(true);
+}});
+document.addEventListener('keydown', e => {{
+  if (e.key === 'Escape' && !viewer.hidden) closeViewer();
+}});
 
 async function shoot() {{
   const b = document.getElementById('capture');

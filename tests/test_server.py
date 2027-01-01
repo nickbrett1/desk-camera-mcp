@@ -290,6 +290,25 @@ def test_gallery_groups_frames_by_source_camera(app_service):
     assert kiyo_jpeg.content.endswith(b"ROT180")
 
 
+def test_gallery_opens_frames_in_an_in_page_viewer_with_a_close_button(app_service):
+    frame = app_service.capture_image(label="open me")
+    app = create_http_app(app_service)
+    with TestClient(app) as client:
+        page = client.get("/").text
+    # The card opens the overlay instead of navigating to the raw JPEG (a
+    # standalone web app has no back button to return from it).
+    assert f"openViewer(event, '{frame['id']}')" in page
+    assert 'target="_blank"' not in page.split('class="card frame"', 1)[1].split("</div>", 1)[0]
+    # The overlay exists, is hidden until opened, and has an explicit Close button.
+    assert 'id="viewer"' in page
+    assert 'id="viewer-close"' in page
+    assert ">Close</button>" in page
+    assert "function openViewer" in page
+    assert "function closeViewer" in page
+    # The raw frame URL still works (progressive enhancement).
+    assert f"/frames/{frame['id']}.jpg" in page
+
+
 def test_cameras_endpoint_and_gallery_shows_both_cameras(app_service, monkeypatch):
     app_service.capture_image(label="desk shot")
     app_service.capture_kiyo_image(label="face shot")
