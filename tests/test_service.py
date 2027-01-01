@@ -198,6 +198,46 @@ def test_capture_with_a_viewer_pauses_the_helper_then_resumes(
     assert not pause.exists()
 
 
+def test_capture_waits_for_the_helper_to_release_the_camera_after_it_just_paused(
+    service: DeskCameraService, monkeypatch
+):
+    """A capture right after the last viewer leaves must not race the teardown."""
+    from desk_camera_mcp.service import LIVE_PAUSE_ACK_SETTLE
+
+    pause = service.config.live_pause
+    ack = service.config.live_paused
+    live = service.config.live_file
+    live.write_bytes(b"\xff\xd8\xffLIVE")
+    old = time.time() - 60
+    os.utime(live, (old, old))
+    # The last live viewer just disconnected: pause is set, the helper acked
+    # moments ago and the live frame is already stale.
+    pause.write_text(str(time.time()))
+    ack.write_text(str(time.time()))
+    ages: list[float] = []
+    real = capture_to_file
+
+    def spy(*args, **kwargs):
+        ages.append(time.time() - float(ack.read_text().strip()))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr("desk_camera_mcp.service.capture_to_file", spy)
+    service.capture_image()
+    assert ages and ages[0] >= LIVE_PAUSE_ACK_SETTLE - 0.05
+
+
+def test_capture_does_not_wait_when_the_helper_has_been_paused_a_while(
+    service: DeskCameraService,
+):
+    pause = service.config.live_pause
+    ack = service.config.live_paused
+    pause.write_text(str(time.time() - 60))
+    ack.write_text(str(time.time() - 60))
+    started = time.monotonic()
+    service.capture_image()
+    assert time.monotonic() - started < 0.5
+
+
 def test_real_imagesnap_capture_when_available(tmp_path: Path):
     """Skipped anywhere imagesnap is absent (the Linux CI container)."""
     import shutil

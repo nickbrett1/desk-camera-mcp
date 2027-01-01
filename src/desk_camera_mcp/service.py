@@ -26,6 +26,12 @@ from .timeparse import format_utc, parse_since, parse_until
 _LIVE_PAUSE_LOCK = threading.Lock()
 LIVE_FRESH_SECONDS = 3.0
 LIVE_PAUSE_WAIT = 3.0
+# A capture can arrive right after the last live viewer left: the helper has
+# just acked its pause and stopRunning() may still be tearing down the UVC
+# session. Opening the still-capture photo session in that window wedges the
+# capture until its timeout (observed: 90 s hang), so wait until the ack is at
+# least this old before grabbing the device.
+LIVE_PAUSE_ACK_SETTLE = 0.5
 # A live viewer must touch its lease at least this often (a frame a second at
 # ~15 fps normally; the reaper checks every LIVE_REAP_INTERVAL seconds).
 LIVE_VIEWER_LEASE_SECONDS = 10.0
@@ -221,6 +227,15 @@ class DeskCameraService:
                         time.sleep(0.05)
                     # let the helper's stopRunning release the device
                     time.sleep(0.2)
+                # The helper may also have paused on its own a moment ago
+                # (its last viewer just disconnected, so the pause flag was
+                # already set and nothing above waited).
+                try:
+                    ack_age = time.time() - float(ack.read_text().strip())
+                except (OSError, ValueError):
+                    ack_age = None
+                if ack_age is not None and 0 <= ack_age < LIVE_PAUSE_ACK_SETTLE:
+                    time.sleep(LIVE_PAUSE_ACK_SETTLE - ack_age)
                 yield
             finally:
                 with self._live_lock:
